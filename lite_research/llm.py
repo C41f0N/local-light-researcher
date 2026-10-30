@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import openvino_genai as ov_genai
 
 from . import progress
@@ -22,6 +24,42 @@ PROMPT_TOKENS = 1024
 QUESTION_MARKER = "\n\nQUESTION:"
 
 
+class _TokenTicker(ov_genai.StreamerBase):
+    """Report generation progress by token count, at most every 8 tokens.
+
+    Decode speed is ~10 tok/s on this CPU, so an unreported 64-token answer
+    looks frozen for ~6 s. Tokens are counted, not printed: the final text is
+    tidied and validated before the user sees it.
+    """
+
+    def __init__(self, label: str = "thinking") -> None:
+        super().__init__()
+        self.label = label
+        self.tokens = 0
+        self.first_at = 0.0
+        self.last_at = 0.0
+        self._next_report = 8
+
+    def write(self, token) -> ov_genai.StreamingStatus:  # noqa: ANN001
+        now = time.perf_counter()
+        if not self.first_at:
+            self.first_at = now
+        self.last_at = now
+        self.tokens += 1 if isinstance(token, int) else len(token)
+        if self.tokens >= self._next_report:
+            self._next_report = self.tokens + 8
+            progress.log(f"  {self.label}: {self.tokens} tokens")
+        return ov_genai.StreamingStatus.RUNNING
+
+    def end(self) -> None:
+        pass
+
+    def decode_rate(self) -> float:
+        span = self.last_at - self.first_at
+        return self.tokens / span if span > 0 else 0.0
+
+
+
 class LocalLLM:
     """Thin wrapper around an OpenVINO GenAI int4 pipeline."""
 
@@ -31,6 +69,7 @@ class LocalLLM:
         progress.log("loading model")
         self.pipe = ov_genai.LLMPipeline(model_dir, device)
         self.tokenizer = self.pipe.get_tokenizer()
+        self._shapes: set[int] = set()
         progress.log("model loaded")
 
     # -- prompt construction -------------------------------------------------
@@ -87,9 +126,25 @@ class LocalLLM:
         config.repetition_penalty = 1.05
         config.apply_chat_template = False
 
-        progress.log(label)
-        result = self.pipe.generate(prompt, config)
+        ticker = _TokenTicker(label)
+        n_prompt = self._count(prompt)
+        progress.log(f"{label} ({n_prompt} prompt tokens)")
+        if n_prompt not in self._shapes:
+            self._shapes.add(n_prompt)
+            progress.log(
+                "  new prompt length: OpenVINO is compiling kernels for it, "
+                "so the first token can take ~20-40s"
+            )
+        start = time.perf_counter()
+        result = self.pipe.generate(prompt, config, ticker)
+        elapsed = time.perf_counter() - start
+
         text = result.texts[0] if hasattr(result, "texts") else str(result)
+        rate = ticker.decode_rate()
+        progress.log(
+            f"  wrote {ticker.tokens} tokens in {elapsed:.1f}s total "
+            f"({rate:.1f} tok/s once decoding)"
+        )
         return text.strip()
 
     def warmup(self, max_new_tokens: int = 64) -> None:

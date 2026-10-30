@@ -67,14 +67,24 @@ a hang:
 [  2.79s] model loaded
 [  2.84s] searching auto
 [  7.43s]   auto: 5 results
+[  7.43s] found 5 results
 [  7.43s] reading 5 pages
 [  7.43s]   cached en.wikipedia.org
 [  7.95s]   failed britannica.com (HTTP 403)
 [  7.95s]   3/5 pages usable
 [  7.95s] selecting evidence
 [  8.01s]   kept 9 sentences from 3 pages (~394 tokens)
-[  8.04s] thinking
+[  8.04s] thinking (467 prompt tokens)
+[  8.04s]   new prompt length: OpenVINO is compiling kernels for it, ...
+[ 29.10s]   thinking: 8 tokens
+[ 30.07s]   thinking: 16 tokens
+...
+[ 36.21s]   wrote 64 tokens in 28.2s total (8.4 tok/s once decoding)
 ```
+
+A warmup call runs before the first question in interactive mode, and every
+generation reports a live token count, so a slow prefill is visibly distinct
+from a hang.
 
 `--quiet` silences all of it; the answer still goes to stdout, so `--json`
 output stays pipeable.

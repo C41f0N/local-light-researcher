@@ -91,6 +91,8 @@ class Researcher:
         t = time.perf_counter()
         results = search(question, max_results=self.max_sources)
         timings["search"] = time.perf_counter() - t
+        if results:
+            progress.log(f"found {len(results)} results")
 
         pack: Pack | None = None
         if results:
