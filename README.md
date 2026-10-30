@@ -236,8 +236,14 @@ Current results (19 questions, `--rephrase auto`, default settings):
 | Qwen2.5-1.5B int4 | 0.89 GB | 16/19 | 28.3 s | 20.4 s | 2.3 GB |
 | **Qwen3-1.7B int4** | 1.21 GB | **18/19** | **26.0 s** | 20.8 s | 2.3 GB |
 | Qwen2.5-3B int4 (sym) | 1.78 GB | 17/19 | 55.6 s | 46.6 s | 4.0 GB |
+| LFM3-1.7B int4 | 1.09 GB | 14/19 | 58.9 s | 42.5 s | — |
+| MiniCPM5-1B int4 | 0.77 GB | 14/19 | 26.3 s | 15.2 s | — |
 
 The 3B is twice as slow without being more accurate, so it is not the default.
+LFM3 requires OpenVINO 2026.5 and on 2026.4 prefixes every answer with the
+refusal sentinel before answering anyway, so it is unusable here. MiniCPM5-1B
+is the fastest option but chatty: it sometimes explains the sources instead of
+answering, and it repeated Wikipedia's disputed 1952 birth date.
 Qwen3-1.7B matches the 1.5B on speed while answering the questions both others
 got wrong (the 2022 World Cup, Trump's term numbers, Imran Khan's birth date).
 Its only failure is a question where search returned nothing at all.
