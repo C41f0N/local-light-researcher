@@ -91,11 +91,10 @@ class Researcher:
         t = time.perf_counter()
         results = search(question, max_results=self.max_sources)
         timings["search"] = time.perf_counter() - t
-        if results:
-            progress.log(f"found {len(results)} results")
 
         pack: Pack | None = None
         if results:
+            progress.status(f"Found {len(results)} results")
             t = time.perf_counter()
             docs = self.fetcher.fetch_all(results)
             timings["fetch"] = time.perf_counter() - t
@@ -106,7 +105,6 @@ class Researcher:
 
         if not pack:
             reason = "no_results" if not results else "no_evidence"
-            progress.log("not enough evidence to answer")
             return Answer(REFUSAL, [], True, timings, reason=reason)
 
         t = time.perf_counter()

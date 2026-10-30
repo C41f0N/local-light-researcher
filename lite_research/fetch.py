@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from urllib.parse import urlparse
 
 import httpx
 import trafilatura
@@ -68,20 +68,15 @@ class Fetcher:
         if url.lower().endswith(SKIP_SUFFIXES):
             return ""
 
-        domain = urlparse(url).netloc.removeprefix("www.")
         cached = self._cache_path(url)
         if cached.exists():
-            progress.log(f"  cached {domain}")
             return cached.read_text(encoding="utf-8", errors="ignore")
 
-        progress.log(f"  fetching {domain}")
         try:
             response = self.client.get(url)
         except Exception:
-            progress.log(f"  failed {domain}")
             return ""
         if response.status_code != 200:
-            progress.log(f"  failed {domain} (HTTP {response.status_code})")
             return ""
 
         ctype = response.headers.get("content-type", "").lower()
@@ -110,9 +105,24 @@ class Fetcher:
     def fetch_all(self, results: list[SearchResult]) -> list[Document]:
         if not results:
             return []
-        progress.log(f"reading {len(results)} pages")
+
+        total = len(results)
+        counter = {"done": 0}
+        lock = threading.Lock()
+        progress.status(f"Reading {total} pages")
+
+        def work(result: SearchResult) -> str:
+            text = self.fetch_text(result.url)
+            with lock:
+                counter["done"] += 1
+                if progress.is_tty():
+                    progress.status(
+                        f"Reading pages… {counter['done']}/{total}"
+                    )
+            return text
+
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
-            texts = list(pool.map(lambda r: self.fetch_text(r.url), results))
+            texts = list(pool.map(work, results))
 
         docs = []
         for result, text in zip(results, texts):
@@ -126,5 +136,6 @@ class Fetcher:
                         snippet=result.snippet,
                     )
                 )
-        progress.log(f"  {len(docs)}/{len(results)} pages usable")
+        if len(docs) < total:
+            progress.status(f"Read {len(docs)} of {total} pages")
         return docs

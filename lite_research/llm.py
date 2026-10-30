@@ -48,7 +48,7 @@ class _TokenTicker(ov_genai.StreamerBase):
         self.tokens += 1 if isinstance(token, int) else len(token)
         if self.tokens >= self._next_report:
             self._next_report = self.tokens + 8
-            progress.log(f"  {self.label}: {self.tokens} tokens")
+            progress.status(f"{self.label}… {self.tokens} tokens")
         return ov_genai.StreamingStatus.RUNNING
 
     def end(self) -> None:
@@ -66,11 +66,12 @@ class LocalLLM:
     def __init__(self, model_dir: str, device: str = "CPU") -> None:
         self.model_dir = model_dir
         self.device = device
-        progress.log("loading model")
+        progress.status("Waking up the model")
         self.pipe = ov_genai.LLMPipeline(model_dir, device)
         self.tokenizer = self.pipe.get_tokenizer()
         self._shapes: set[int] = set()
-        progress.log("model loaded")
+        self.last_stats: tuple[int, float, float] = (0, 0.0, 0.0)
+        progress.status("Model ready")
 
     # -- prompt construction -------------------------------------------------
     def _render(self, system: str, user: str) -> str:
@@ -116,7 +117,7 @@ class LocalLLM:
         user_content: str,
         system: str = SYSTEM_PROMPT,
         max_new_tokens: int = 64,
-        label: str = "thinking",
+        label: str = "Thinking",
     ) -> str:
         prompt = self._pad_to_bucket(system, self._fit(system, user_content))
 
@@ -128,23 +129,18 @@ class LocalLLM:
 
         ticker = _TokenTicker(label)
         n_prompt = self._count(prompt)
-        progress.log(f"{label} ({n_prompt} prompt tokens)")
         if n_prompt not in self._shapes:
             self._shapes.add(n_prompt)
-            progress.log(
-                "  new prompt length: OpenVINO is compiling kernels for it, "
-                "so the first token can take ~20-40s"
-            )
+            progress.status(f"{label}… (first time at this length, give it a moment)")
+        else:
+            progress.status(f"{label}…")
         start = time.perf_counter()
         result = self.pipe.generate(prompt, config, ticker)
         elapsed = time.perf_counter() - start
 
         text = result.texts[0] if hasattr(result, "texts") else str(result)
         rate = ticker.decode_rate()
-        progress.log(
-            f"  wrote {ticker.tokens} tokens in {elapsed:.1f}s total "
-            f"({rate:.1f} tok/s once decoding)"
-        )
+        self.last_stats = (ticker.tokens, elapsed, rate)
         return text.strip()
 
     def warmup(self, max_new_tokens: int = 64) -> None:
@@ -152,6 +148,6 @@ class LocalLLM:
         self.answer(
             "EVIDENCE\n[1] Warmup.\n\nQUESTION: Reply with OK.",
             max_new_tokens=max_new_tokens,
-            label="warming up (one-time kernel compile, can take ~30s)",
+            label="Warming up (only on the first run)",
         )
-        progress.log("ready")
+        progress.status("Ready")

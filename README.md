@@ -59,35 +59,31 @@ cite as `[1]`, and otherwise output `NOT IN SOURCES`.
 
 ### Progress output
 
-Every stage reports to stderr with a timestamp, so a 30 s wait never looks like
-a hang:
+A single status line spins in place on stderr, so a 30 s wait feels alive
+without filling the terminal:
 
 ```
-[  0.43s] loading model
-[  2.79s] model loaded
-[  2.84s] searching auto
-[  7.43s]   auto: 5 results
-[  7.43s] found 5 results
-[  7.43s] reading 5 pages
-[  7.43s]   cached en.wikipedia.org
-[  7.95s]   failed britannica.com (HTTP 403)
-[  7.95s]   3/5 pages usable
-[  7.95s] selecting evidence
-[  8.01s]   kept 9 sentences from 3 pages (~394 tokens)
-[  8.04s] thinking (467 prompt tokens)
-[  8.04s]   new prompt length: OpenVINO is compiling kernels for it, ...
-[ 29.10s]   thinking: 8 tokens
-[ 30.07s]   thinking: 16 tokens
-...
-[ 36.21s]   wrote 64 tokens in 28.2s total (8.4 tok/s once decoding)
+⠹ Waking up the model
+⠼ Searching the web
+⠴ Reading pages… 3/5
+⠦ Picking out the relevant parts
+⠇ Thinking… 24 tokens
 ```
 
-A warmup call runs before the first question in interactive mode, and every
-generation reports a live token count, so a slow prefill is visibly distinct
-from a hang.
+It then clears and leaves the answer, followed by one quiet line:
 
-`--quiet` silences all of it; the answer still goes to stdout, so `--json`
-output stays pipeable.
+```
+Imran Khan is a Pakistani politician, cricketer, and philanthropist ...
+
+  answered in 12.4s
+
+Sources:
+  [1] Imran Khan - Wikipedia — https://en.wikipedia.org/wiki/Imran_Khan
+```
+
+When stderr is not a terminal (piping, `--json`) it degrades to one plain line
+per stage with no spinner and no timestamps. `--quiet` silences it entirely;
+answers always go to stdout.
 
 ### Why these choices
 

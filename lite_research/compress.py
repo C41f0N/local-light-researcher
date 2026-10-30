@@ -172,7 +172,7 @@ def compress(
     if not query or not docs:
         return None
 
-    progress.log("selecting evidence")
+    progress.status("Picking out the relevant parts")
 
     candidates: list[tuple[int, int, str, list[str], float]] = []
     doc_title_hit: dict[int, float] = {}
@@ -193,7 +193,6 @@ def compress(
             candidates.append((di, si, sentence, toks, title_hit))
 
     if not candidates:
-        progress.log("  no usable sentences found")
         return None
 
     bm25 = _bm25(query, [c[3] for c in candidates])
@@ -246,7 +245,6 @@ def compress(
 
     # One strong sentence is a valid answer to "who is X"; do not discard it.
     if not chosen:
-        progress.log("  nothing in the pages matched the question")
         return None
 
     grouped: dict[int, list[tuple[int, str]]] = {}
@@ -264,7 +262,5 @@ def compress(
         sources.append(Source(n=n, title=doc.title, url=doc.url, domain=doc.domain))
 
     text = "\n".join(lines)
-    progress.log(
-        f"  kept {len(chosen)} sentences from {len(grouped)} pages (~{len(text) // 4} tokens)"
-    )
+    progress.status(f"Found {len(grouped)} promising pages")
     return Pack(text, sources, score=max(scores))

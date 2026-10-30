@@ -35,14 +35,16 @@ def search(
     # so give each backend a second chance before giving up.
     for attempt in range(2):
         for backend in backends:
-            label = f"searching {backend}" + (" (retry)" if attempt else "")
-            progress.log(label)
+            if attempt == 0 and backend == "auto":
+                progress.status("Searching the web")
+            else:
+                retry = " · retrying" if attempt else ""
+                progress.status(f"Searching the web ({backend}){retry}")
             try:
                 raw = DDGS(timeout=timeout).text(
                     query, max_results=max_results * 2, backend=backend
                 )
             except Exception:
-                progress.log(f"  {backend}: no response")
                 continue
 
             results: list[SearchResult] = []
@@ -67,9 +69,7 @@ def search(
                     break
 
             if results:
-                progress.log(f"  {backend}: {len(results)} results")
                 return results
-            progress.log(f"  {backend}: no results")
         if attempt == 0:
             time.sleep(0.8)
 

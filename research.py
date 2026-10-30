@@ -10,16 +10,21 @@ from lite_research import progress
 from lite_research.pipeline import Answer, Researcher
 
 
-def print_answer(answer: Answer, show_evidence: bool = False) -> None:
+def print_answer(
+    answer: Answer, show_evidence: bool = False, summary: str = ""
+) -> None:
     print()
     print(answer.text)
     if answer.refused and answer.reason:
         hints = {
-            "no_results": "search returned nothing; try rephrasing.",
-            "no_evidence": "pages were fetched but none contained usable text.",
+            "no_results": "no search results; try rephrasing.",
+            "no_evidence": "the pages had no usable text.",
             "model_refused": "the model judged the evidence insufficient.",
         }
         print(f"  ({hints.get(answer.reason, answer.reason)})")
+
+    if summary:
+        progress.done(f"  {summary}")
 
     if answer.sources:
         print()
@@ -33,14 +38,15 @@ def print_answer(answer: Answer, show_evidence: bool = False) -> None:
         print(answer.evidence)
 
 
-def print_timings(answer: Answer) -> None:
-    parts = [f"{name} {seconds:.2f}s" for name, seconds in answer.timings.items()]
-    if parts:
-        print(f"[{', '.join(parts)}]", file=sys.stderr)
+def summary_line(answer: Answer) -> str:
+    if not answer.timings:
+        return ""
+    return f"answered in {sum(answer.timings.values()):.1f}s"
 
 
 def ask(researcher: Researcher, question: str, args: argparse.Namespace) -> Answer:
     answer = researcher.ask(question, use_search=not args.no_search)
+    progress.clear()
     if args.json:
         print(
             json.dumps(
@@ -59,15 +65,18 @@ def ask(researcher: Researcher, question: str, args: argparse.Namespace) -> Answ
             )
         )
     else:
-        print_answer(answer, show_evidence=args.show_evidence)
-        print_timings(answer)
+        print_answer(
+            answer, show_evidence=args.show_evidence, summary=summary_line(answer)
+        )
     return answer
 
 
 def repl(researcher: Researcher, args: argparse.Namespace) -> None:
+    progress.clear()
     print("Local web research. Type a question, 'evidence' to toggle, or 'exit'.")
     while True:
         try:
+            progress.clear()
             question = input("\n> ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
@@ -84,6 +93,7 @@ def repl(researcher: Researcher, args: argparse.Namespace) -> None:
         try:
             ask(researcher, question, args)
         except Exception as exc:  # keep the REPL alive
+            progress.clear()
             print(f"error: {exc}", file=sys.stderr)
 
 
