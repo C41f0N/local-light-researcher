@@ -9,7 +9,7 @@ from . import progress
 SYSTEM_PROMPT = (
     "Answer using ONLY the evidence. Cite sources as [1], [2], etc.\n"
     "Write 1-2 sentences. Do not explain your reasoning or restate the question.\n"
-    "If the evidence lacks the answer, output exactly: NOT IN SOURCES"
+    "If nothing in the evidence answers it, reply exactly: NOT IN SOURCES"
 )
 
 FREEFORM_PROMPT = (

@@ -167,7 +167,7 @@ Compression is what makes 1.5B viable: the model never sees raw pages.
 
 ## Evidence selection
 
-`compress.py` is deliberately simple but has three fixes that matter a lot:
+`compress.py` is deliberately simple but has these fixes that matter a lot:
 
 - **Long sentences are split, not dropped.** Wikipedia's opening definition is
   usually > 500 chars, and dropping it removes the actual answer.
@@ -178,9 +178,39 @@ Compression is what makes 1.5B viable: the model never sees raw pages.
   sentences like `"Donald Trump: The 14th Amendment is Unconstitutional".` that
   match the question perfectly and answer nothing. Quoted fragments, citation
   arrows, "Retrieved <date>", cookie notices, and bare domains are removed.
+- **Question-shaped sentences are skipped.** FAQ pages repeat the question as a
+  heading; selecting it fills the evidence with things like "How old is Hasan
+  Raheem?" and crowds out the answer.
+- **Common question words are expanded.** "wife" also matches sentence 3
+  wording like `Spouse: Noor-Us-Saba`, which otherwise scores zero and never
+  reaches the model. Covers wife/husband/spouse/married/name/born/died/age.
+- **Title and lead bonuses only rank real matches.** A sentence with no lexical
+  overlap is kept only when the page title *is* the entity (profile pages),
+  instead of letting incidental title overlap drag in junk paragraphs.
 
 One strong sentence is enough (previously the code required two and silently
 refused).
+
+## Multi-part questions
+
+`hasan raheem's wife's name? Is she hazara?` used to get a single verdict for
+both parts, so one unsupported half could sink the other. Now:
+
+- The question is split on `?`, or on `and` when both sides have at least three
+  words ("black and white" is left alone).
+- The parts are numbered in the prompt, and the model is asked for one line per
+  part, writing `not in sources` on the line it cannot support.
+- Only a fully unsupported answer counts as a refusal. A partial answer keeps
+  the supported half and marks the rest.
+
+```
+> hasan raheem's wife's name? Is she hazara?
+1) Hasan Raheem's wife's name is Noor-us-Sabah.
+2) No information found about her being Hazara.
+```
+
+The 1.5B only does this when the evidence actually contains the name — if the
+fetched pages never mention it, the whole answer is still a refusal, correctly.
 
 ## Known limitations
 
@@ -194,7 +224,8 @@ refused).
   usually fail, and direct DuckDuckGo sometimes returns HTTP 202. When search
   returns nothing the tool says so (`search returned nothing`).
 - **1.5B grounding is imperfect.** It usually refuses correctly, but it can
-  overstate dates or add a plausible sentence. Treat answers as pointers to
-  the cited pages, not as facts.
+  overstate dates or repeat a disputed footnote (it once answered "25 November
+  1952" from Wikipedia's "some sources state… this mistake" sentence). Treat
+  answers as pointers to the cited pages, not as facts.
 - Pages are cached by URL in `.cache/pages`, so repeated questions are fast and
   offline-safe.

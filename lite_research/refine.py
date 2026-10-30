@@ -51,6 +51,38 @@ def looks_conversational(question: str) -> bool:
     return len(words) >= 8 and bool(_MULTI.search(question))
 
 
+def split_questions(question: str, limit: int = 3) -> list[str]:
+    """Break a multi-part question into parts, or return [] for a single one.
+
+    Only splits where the shape is clear: separate question marks, or an "and"
+    with at least three words on each side. "black and white" stays intact.
+    """
+    parts: list[str] = []
+    for chunk in re.split(r"\?(?:\s+|$)", question):
+        chunk = chunk.strip(" .!;,")
+        if not chunk:
+            continue
+        if len(chunk.split()) > 6:
+            halves = re.split(
+                r"\s+and\s+", chunk, maxsplit=1, flags=re.IGNORECASE
+            )
+            if len(halves) == 2 and all(len(h.split()) >= 3 for h in halves):
+                parts.extend(h.strip(" .!;,") for h in halves)
+                continue
+        parts.append(chunk)
+
+    unique: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        key = part.lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(part)
+    if len(unique) < 2:
+        return []
+    return unique[:limit]
+
+
 def coverage(question: str, evidence: str) -> float:
     """How much of the question's wording the evidence actually covers.
 

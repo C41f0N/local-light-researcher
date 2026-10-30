@@ -16,6 +16,7 @@ from .refine import (
     looks_conversational,
     merge_results,
     parse_queries,
+    split_questions,
 )
 from .search import search
 
@@ -50,7 +51,28 @@ class Answer:
 
 
 def _strip_sentinel(text: str) -> str:
-    return re.sub(r"\s*NOT IN SOURCES\.?\s*$", "", text, flags=re.IGNORECASE).strip()
+    """Return "" only when the whole answer is the refusal sentinel.
+
+    A partial answer may legitimately end with "not in sources" for the part
+    that wasn't covered, so the sentinel must not be trimmed mid-answer.
+    """
+    bare = re.sub(r"[^a-z ]", "", text.lower()).strip()
+    bare = re.sub(r"\s+", " ", bare)
+    if bare == "not in sources":
+        return ""
+
+    # A multi-part answer where every part is missing is still a refusal.
+    lines = [
+        re.sub(r"^\s*\d+[).]\s*", "", line).strip(" .")
+        for line in text.splitlines()
+    ]
+    lines = [line for line in lines if line]
+    if lines and all(
+        re.sub(r"[^a-z ]", "", line.lower()).strip() == "not in sources"
+        for line in lines
+    ):
+        return ""
+    return text.strip()
 
 
 def _validate_citations(text: str, sources: list[Source]) -> str:
@@ -194,15 +216,24 @@ class Researcher:
             return Answer(REFUSAL, [], True, timings, reason=reason, queries=queries)
 
         t = time.perf_counter()
+        parts = split_questions(question)
+        user_content = f"EVIDENCE\n{pack.text}\n\nQUESTION: {question}"
+        if parts:
+            listed = "\n".join(f"{i}) {part}" for i, part in enumerate(parts, 1))
+            user_content = (
+                f"{user_content}\nPARTS:\n{listed}\n"
+                "Answer each numbered part on its own line, starting with its number. "
+                "If a part is not answered by the evidence, write 'not in sources' on that line."
+            )
         raw = self.llm.answer(
-            f"EVIDENCE\n{pack.text}\n\nQUESTION: {question}",
+            user_content,
             max_new_tokens=self.max_answer_tokens,
         )
         timings["generate"] = time.perf_counter() - t
 
         text = _validate_citations(_strip_sentinel(raw), pack.sources)
         text = _tidy(text)
-        if not text or text.strip(". ").lower() == "not in sources":
+        if not text:
             return Answer(
                 REFUSAL,
                 pack.sources,

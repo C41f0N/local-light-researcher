@@ -40,6 +40,20 @@ _LEAD_QUOTES = "\"'“”‘’"
 TITLE_WEIGHT = 0.30
 LEAD_WEIGHTS = (0.35, 0.15)  # first and second sentence of a document
 
+# Question words that rarely appear verbatim in the sentence that answers them
+# ("spouse: Noor-us-Sabah" vs "his wife's name"). Expanded before BM25.
+_EXPAND = {
+    "wife": ("spouse", "married", "marriage", "husband", "partner", "wedding"),
+    "husband": ("spouse", "married", "marriage", "wife", "partner", "wedding"),
+    "spouse": ("wife", "husband", "married", "marriage", "partner"),
+    "married": ("marriage", "wedding", "wife", "husband", "spouse"),
+    "marriage": ("wedding", "wife", "husband", "spouse"),
+    "name": ("named", "called"),
+    "born": ("birth", "birthday"),
+    "died": ("death", "dead"),
+    "age": ("born", "birth", "old"),
+}
+
 # How much raw page text each Source retains for the interactive reader. Five
 # answers of five sources at this cap is a few MB worst case, usually far less.
 KEPT_PAGE_CHARS = 120_000
@@ -47,6 +61,14 @@ KEPT_PAGE_CHARS = 120_000
 
 def tokenize(text: str) -> list[str]:
     return [w for w in _WORD.findall(text.lower()) if len(w) > 1 and w not in _STOP]
+
+
+def _expand(tokens: list[str]) -> list[str]:
+    """Add synonyms for question words, keeping first-seen order."""
+    expanded = list(tokens)
+    for token in tokens:
+        expanded.extend(_EXPAND.get(token, ()))
+    return list(dict.fromkeys(expanded))
 
 
 def _split_long(text: str, max_len: int) -> list[str]:
@@ -176,7 +198,7 @@ def compress(
     max_per_doc: int = 3,
     max_sentences_per_doc: int = 800,
 ) -> Pack | None:
-    query = tokenize(question)
+    query = _expand(tokenize(question))
     if not query or not docs:
         return None
 
@@ -194,6 +216,10 @@ def compress(
 
         for si, sentence in enumerate(split_sentences(doc.text)[:max_sentences_per_doc]):
             if _is_junk(sentence):
+                continue
+            # FAQ pages repeat the question as a heading; the answer is in the
+            # next sentence, so a question sentence is never good evidence.
+            if sentence.rstrip().endswith("?"):
                 continue
             toks = tokenize(sentence)
             if len(toks) < 4:
@@ -236,7 +262,12 @@ def compress(
     for i in order:
         if scores[i] <= 0:
             break
-        di, _si, sentence, toks, _title_hit = candidates[i]
+        di, _si, sentence, toks, title_hit = candidates[i]
+        # Title and lead bonuses should rank real matches, not invent them:
+        # a sentence with no lexical match is kept only when the page title is
+        # the entity itself (profile pages whose body never repeats the name).
+        if bm25[i] <= 0 and title_hit < 0.99:
+            continue
         if per_doc.get(di, 0) >= max_per_doc:
             continue
         tset = set(toks)
