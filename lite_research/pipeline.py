@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from . import progress
@@ -62,6 +63,8 @@ class Researcher:
         self.max_answer_tokens = max_answer_tokens
         self.llm = LocalLLM(model_dir, device)
         self.fetcher = Fetcher()
+        # Newest first; keeps earlier pulls browsable without hoarding pages.
+        self.history: deque[tuple[str, Answer]] = deque(maxlen=5)
 
     def warmup(self) -> None:
         self.llm.warmup(self.max_answer_tokens)
@@ -76,6 +79,11 @@ class Researcher:
         self.close()
 
     def ask(self, question: str, use_search: bool = True) -> Answer:
+        answer = self._ask(question, use_search)
+        self.history.appendleft((question, answer))
+        return answer
+
+    def _ask(self, question: str, use_search: bool = True) -> Answer:
         timings: dict[str, float] = {}
 
         if not use_search:

@@ -32,6 +32,46 @@ Options: `--sources 5`, `--evidence-tokens 700`, `--max-new-tokens 64`,
 `--show-evidence`, `--json`, `--no-search`, `--no-warmup`, `--quiet`,
 `--device CPU`.
 
+### Browsing sources
+
+Every answer lists numbered sources, and in interactive mode you can read the
+pages behind them:
+
+```
+> who is sarim ahmed, the programmer
+...answer...
+
+Sources:
+  [1] Sarim Ahmed - Senior Software Engineer — https://sarimahmed.net/
+
+  (type 1 to read the source, or 'help')
+
+> 1
+```
+
+`1` opens that page in `less` — the sentences that were used as evidence come
+first, then the full extracted text. Scroll with the usual keys, `/` to search,
+`q` to come back to the prompt. With no `less`, or when output is piped, it
+prints inline instead.
+
+Commands:
+
+| Command | What it does |
+|---|---|
+| `1`, `2`, … | read that source (also `read 2`) |
+| `sources`, `s` | list the current sources again |
+| `url 2` | print just the URL |
+| `open 2` | open it in the default browser |
+| `history`, `h` | list the last 5 questions |
+| `pick 2` | switch the current answer to history item 2 |
+| `evidence` | toggle the evidence sent to the model |
+| `help`, `?` | command list |
+| `exit`, `quit`, `q` | leave |
+
+The last five answers are kept in memory (full page text capped at 120k
+characters per source), so `history` / `pick` can revisit earlier pulls without
+searching again.
+
 ## How it works
 
 ```

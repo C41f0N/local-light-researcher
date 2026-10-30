@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import progress
 from .fetch import Document
@@ -39,6 +39,10 @@ _LEAD_QUOTES = "\"'“”‘’"
 # best BM25 score so they behave the same on large and tiny corpora.
 TITLE_WEIGHT = 0.30
 LEAD_WEIGHTS = (0.35, 0.15)  # first and second sentence of a document
+
+# How much raw page text each Source retains for the interactive reader. Five
+# answers of five sources at this cap is a few MB worst case, usually far less.
+KEPT_PAGE_CHARS = 120_000
 
 
 def tokenize(text: str) -> list[str]:
@@ -149,6 +153,10 @@ class Source:
     title: str
     url: str
     domain: str
+    # Kept so the REPL can show the page the answer came from. The reader caps
+    # it; evidence selection never touches this field.
+    text: str = ""
+    used: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -256,10 +264,20 @@ def compress(
     lines: list[str] = []
     for n, di in enumerate(sorted(grouped), start=1):
         doc = docs[di]
-        body = " ".join(s for _, s in sorted(grouped[di], key=lambda x: x[0]))
+        picked = [s for _, s in sorted(grouped[di], key=lambda x: x[0])]
+        body = " ".join(picked)
         # Include the page title: for profile pages it *is* the definition.
         lines.append(f"[{n}] {doc.title} ({doc.domain}) {body}")
-        sources.append(Source(n=n, title=doc.title, url=doc.url, domain=doc.domain))
+        sources.append(
+            Source(
+                n=n,
+                title=doc.title,
+                url=doc.url,
+                domain=doc.domain,
+                text=doc.text[:KEPT_PAGE_CHARS],
+                used=picked,
+            )
+        )
 
     text = "\n".join(lines)
     progress.status(f"Found {len(grouped)} promising pages")
