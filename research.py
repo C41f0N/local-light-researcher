@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local, web-grounded Q&A on CPU using a 1.5B int4 model via OpenVINO GenAI."""
+"""Local, web-grounded Q&A on CPU using a 1.7B int4 model via OpenVINO GenAI."""
 from __future__ import annotations
 
 import argparse
@@ -215,7 +215,7 @@ def main() -> None:
         description="Answer questions from live web results using a local CPU model."
     )
     parser.add_argument("question", nargs="*", help="question; omit for interactive mode")
-    parser.add_argument("--model", default="models/qwen2.5-1.5b-ov-int4")
+    parser.add_argument("--model", default="models/qwen3-1.7b-ov-int4")
     parser.add_argument("--device", default="CPU")
     parser.add_argument("--sources", type=int, default=5, help="pages to fetch")
     parser.add_argument("--evidence-tokens", type=int, default=700)

@@ -1,7 +1,7 @@
 # local-light-researcher
 
 A small, CPU-only question answering tool. It searches the web, reads the pages,
-compresses them to a few hundred tokens of evidence, and answers with a 1.5B
+compresses them to a few hundred tokens of evidence, and answers with a 1.7B
 int4 model. Every answer is grounded in fetched text, so it does not depend on
 the model's training cutoff and cannot answer from memory.
 
@@ -14,12 +14,12 @@ new question, ~3 s when repeating a prompt shape, ~2.3 GB RSS.
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# 893 MB, once
+# 1.2 GB, once
 .venv/bin/python - <<'EOF'
 from huggingface_hub import snapshot_download
 snapshot_download(
-    "OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov",
-    local_dir="models/qwen2.5-1.5b-ov-int4",
+    "OpenVINO/Qwen3-1.7B-int4-ov",
+    local_dir="models/qwen3-1.7b-ov-int4",
     allow_patterns=["*.xml", "*.bin", "*.json", "*.txt", "*.model"],
 )
 EOF
@@ -113,7 +113,7 @@ fetch.py      httpx + trafilatura, 5 pages in parallel, cached in .cache/pages
 compress.py   split -> filter boilerplate -> BM25 + title/lead boost -> dedupe
    |          (~25k tokens of HTML becomes ~700 tokens of evidence)
    v
-llm.py        Qwen2.5-1.5B-Instruct int4 via OpenVINO GenAI, greedy decode
+llm.py        Qwen3-1.7B-Instruct int4 via OpenVINO GenAI, greedy decode
    |
    v
 pipeline.py   strip the NOT IN SOURCES sentinel, validate citations, tidy
@@ -209,7 +209,7 @@ both parts, so one unsupported half could sink the other. Now:
 2) No information found about her being Hazara.
 ```
 
-The 1.5B only does this when the evidence actually contains the name — if the
+The small model only does this when the evidence actually contains the name — if the
 fetched pages never mention it, the whole answer is still a refusal, correctly.
 
 ## Benchmark
@@ -219,7 +219,7 @@ search, fetch, compression and generation — and scores each answer.
 
 ```bash
 .venv/bin/python bench/qa.py                                  # default model
-.venv/bin/python bench/qa.py --model models/qwen2.5-3b-ov-int4
+.venv/bin/python bench/qa.py --model models/qwen2.5-3b-ov-int4   # a slower 3B
 .venv/bin/python bench/qa.py --limit 5 --rephrase off
 ```
 
@@ -258,7 +258,7 @@ prompt ends with an empty `thinking` block and generation starts on the answer.
   `auto` works most of the time; `bing`, `mojeek`, `startpage`, and `brave`
   usually fail, and direct DuckDuckGo sometimes returns HTTP 202. When search
   returns nothing the tool says so (`search returned nothing`).
-- **1.5B grounding is imperfect.** It usually refuses correctly, but it can
+- **Small-model grounding is imperfect.** It usually refuses correctly, but it can
   overstate dates or repeat a disputed footnote (it once answered "25 November
   1952" from Wikipedia's "some sources state… this mistake" sentence). Treat
   answers as pointers to the cited pages, not as facts.
