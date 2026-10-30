@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 import time
-from pathlib import Path
 
 import openvino_genai as ov_genai
 
@@ -68,19 +66,25 @@ class _TokenTicker(ov_genai.StreamerBase):
 
 
 
-def _template_takes_enable_thinking(model_dir: str) -> bool:
-    """True when the chat template understands ``enable_thinking`` (Qwen3).
+def _template_toggles_thinking(tokenizer: ov_genai.Tokenizer) -> bool:
+    """True when rendering with ``enable_thinking: False`` changes the prompt.
 
-    Reading the template is cheaper and more reliable than guessing from the
-    directory name, and templates without the variable ignore the kwarg.
+    Qwen3, LFM3 and MiniCPM5 all default to a reasoning trace and all accept
+    the variable; Qwen2.5 ignores it and renders identically. Comparing the
+    two renders is more reliable than parsing tokenizer_config, which some
+    OpenVINO IRs ship without a chat template at all.
     """
+    messages = [{"role": "user", "content": "ping"}]
     try:
-        config = json.loads(
-            (Path(model_dir) / "tokenizer_config.json").read_text()
+        plain = tokenizer.apply_chat_template(messages, add_generation_prompt=True)
+        quiet = tokenizer.apply_chat_template(
+            messages,
+            add_generation_prompt=True,
+            extra_context={"enable_thinking": False},
         )
-    except (OSError, ValueError):
+    except Exception:
         return False
-    return "enable_thinking" in str(config.get("chat_template", ""))
+    return quiet != plain
 
 
 class LocalLLM:
@@ -93,7 +97,7 @@ class LocalLLM:
         self.pipe = ov_genai.LLMPipeline(model_dir, device)
         self.tokenizer = self.pipe.get_tokenizer()
         self._shapes: set[int] = set()
-        self._no_think = _template_takes_enable_thinking(model_dir)
+        self._no_think = _template_toggles_thinking(self.tokenizer)
         self.last_stats: tuple[int, float, float] = (0, 0.0, 0.0)
         progress.status("Model ready")
 
