@@ -109,7 +109,8 @@ class Fetcher:
         total = len(results)
         counter = {"done": 0}
         lock = threading.Lock()
-        progress.status(f"Reading {total} pages")
+        noun = "page" if total == 1 else "pages"
+        progress.status(f"Reading {total} {noun}")
 
         def work(result: SearchResult) -> str:
             text = self.fetch_text(result.url)
@@ -137,5 +138,5 @@ class Fetcher:
                     )
                 )
         if len(docs) < total:
-            progress.status(f"Read {len(docs)} of {total} pages")
+            progress.status(f"Read {len(docs)} of {total} {noun}")
         return docs

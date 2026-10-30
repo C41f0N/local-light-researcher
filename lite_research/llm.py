@@ -17,6 +17,12 @@ FREEFORM_PROMPT = (
     "If you are not sure, say so plainly."
 )
 
+QUERY_PROMPT = (
+    "Turn the question into web search queries. Use keywords, not sentences.\n"
+    "One query per line, at most 2. No numbering, no quotes, no explanation.\n"
+    "Reply with the queries only."
+)
+
 # OpenVINO's CPU plugin compiles a kernel for each prompt shape, so the first
 # question of a given length costs ~30 s and repeats cost ~2 s. We keep prompts
 # under one budget and accept that cost; masking/padding did not avoid it.
@@ -118,8 +124,10 @@ class LocalLLM:
         system: str = SYSTEM_PROMPT,
         max_new_tokens: int = 64,
         label: str = "Thinking",
+        fit: bool = True,
     ) -> str:
-        prompt = self._pad_to_bucket(system, self._fit(system, user_content))
+        body = self._fit(system, user_content) if fit else user_content
+        prompt = self._pad_to_bucket(system, body)
 
         config = ov_genai.GenerationConfig()
         config.max_new_tokens = max_new_tokens
@@ -142,6 +150,16 @@ class LocalLLM:
         rate = ticker.decode_rate()
         self.last_stats = (ticker.tokens, elapsed, rate)
         return text.strip()
+
+    def write_queries(self, question: str, max_new_tokens: int = 48) -> str:
+        """Ask the model for a few short search queries (raw text, unparsed)."""
+        return self.answer(
+            f"QUESTION: {question}",
+            system=QUERY_PROMPT,
+            max_new_tokens=max_new_tokens,
+            label="Writing better searches",
+            fit=False,
+        )
 
     def warmup(self, max_new_tokens: int = 64) -> None:
         """Compile the warmup shape once, up front."""

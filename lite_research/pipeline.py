@@ -9,11 +9,23 @@ from . import progress
 from .compress import Pack, Source, compress
 from .fetch import Fetcher
 from .llm import FREEFORM_PROMPT, LocalLLM
+from .refine import (
+    coverage,
+    fallback_queries,
+    is_weak,
+    looks_conversational,
+    merge_results,
+    parse_queries,
+)
 from .search import search
 
 REFUSAL = "I couldn't find a reliable answer in the sources."
 _CITATION = re.compile(r"\[(\d+)\]")
 _DANGLING = re.compile(r"\s*\[(?:\d+)?$")
+
+# Extra searches are a rescue path, not the main one: stay on the two engines
+# that usually work so three queries cannot turn into 15 failed requests.
+EXTRA_BACKENDS = ("auto", "duckduckgo")
 
 
 def _tidy(text: str) -> str:
@@ -34,6 +46,7 @@ class Answer:
     timings: dict[str, float] = field(default_factory=dict)
     evidence: str = ""
     reason: str = ""  # "no_results" | "no_evidence" | "model_refused"
+    queries: list[str] = field(default_factory=list)
 
 
 def _strip_sentinel(text: str) -> str:
@@ -57,10 +70,14 @@ class Researcher:
         max_sources: int = 5,
         max_evidence_tokens: int = 700,
         max_answer_tokens: int = 64,
+        rephrase: str = "auto",
     ) -> None:
         self.max_sources = max_sources
         self.max_evidence_tokens = max_evidence_tokens
         self.max_answer_tokens = max_answer_tokens
+        self.rephrase = rephrase
+        self.max_extra_queries = 2
+        self.max_extra_pages = 3
         self.llm = LocalLLM(model_dir, device)
         self.fetcher = Fetcher()
         # Newest first; keeps earlier pulls browsable without hoarding pages.
@@ -96,11 +113,22 @@ class Researcher:
             timings["generate"] = time.perf_counter() - t
             return Answer(text, [], False, timings)
 
+        # A chatty question is rephrased before searching; a plain one is only
+        # rephrased if the first attempt turns out weak.
+        queries: list[str] = []
+        wrote_queries = False
+        if self.rephrase == "always" or (
+            self.rephrase == "auto" and looks_conversational(question)
+        ):
+            queries = self._write_queries(question, timings)
+            wrote_queries = True
+
         t = time.perf_counter()
         results = search(question, max_results=self.max_sources)
         timings["search"] = time.perf_counter() - t
 
         pack: Pack | None = None
+        docs: list = []
         if results:
             progress.status(f"Found {len(results)} results")
             t = time.perf_counter()
@@ -111,9 +139,59 @@ class Researcher:
             pack = compress(question, docs, max_tokens=self.max_evidence_tokens)
             timings["compress"] = time.perf_counter() - t
 
+        extend = bool(queries)
+        if self.rephrase != "off" and not extend and not wrote_queries:
+            weak = self.rephrase == "always" or is_weak(question, results, docs, pack)
+            if weak:
+                queries = self._write_queries(question, timings)
+                extend = bool(queries)
+
+        if extend:
+            t = time.perf_counter()
+            groups = []
+            for query in queries[: self.max_extra_queries]:
+                progress.status(f"Searching: {query}")
+                groups.append(search(query, max_results=3, backends=EXTRA_BACKENDS))
+            timings["search"] = timings.get("search", 0.0) + time.perf_counter() - t
+
+            extra = sum(len(group) for group in groups)
+            if extra:
+                progress.status(f"Found {extra} extra results")
+            merged = merge_results(
+                [results, *groups],
+                max_results=self.max_sources + self.max_extra_pages,
+            )
+            tried = {r.url for r in results}
+            fresh = [r for r in merged if r.url not in tried][: self.max_extra_pages]
+            if fresh:
+                noun = "page" if len(fresh) == 1 else "pages"
+                progress.status(f"Trying {len(fresh)} more {noun}")
+                t = time.perf_counter()
+                extra_docs = self.fetcher.fetch_all(fresh)
+                timings["fetch"] = timings.get("fetch", 0.0) + time.perf_counter() - t
+
+                t = time.perf_counter()
+                better = compress(
+                    question, docs + extra_docs, max_tokens=self.max_evidence_tokens
+                )
+                timings["compress"] = (
+                    timings.get("compress", 0.0) + time.perf_counter() - t
+                )
+                if better and (
+                    pack is None
+                    or (
+                        better.score > pack.score
+                        and coverage(question, better.text)
+                        >= coverage(question, pack.text)
+                    )
+                ):
+                    pack = better
+            if merged:
+                results = merged
+
         if not pack:
             reason = "no_results" if not results else "no_evidence"
-            return Answer(REFUSAL, [], True, timings, reason=reason)
+            return Answer(REFUSAL, [], True, timings, reason=reason, queries=queries)
 
         t = time.perf_counter()
         raw = self.llm.answer(
@@ -126,7 +204,32 @@ class Researcher:
         text = _tidy(text)
         if not text or text.strip(". ").lower() == "not in sources":
             return Answer(
-                REFUSAL, pack.sources, True, timings, pack.text, reason="model_refused"
+                REFUSAL,
+                pack.sources,
+                True,
+                timings,
+                pack.text,
+                reason="model_refused",
+                queries=queries,
             )
 
-        return Answer(text, pack.sources, False, timings, pack.text)
+        return Answer(text, pack.sources, False, timings, pack.text, queries=queries)
+
+    def _write_queries(self, question: str, timings: dict[str, float]) -> list[str]:
+        """One model call, at most once per question."""
+        t = time.perf_counter()
+        raw = self.llm.write_queries(question)
+        timings["queries"] = time.perf_counter() - t
+
+        queries = parse_queries(raw, question, limit=self.max_extra_queries)
+        if not queries:
+            queries = fallback_queries(question, limit=self.max_extra_queries)
+        # Searching the original wording again buys nothing.
+        original = " ".join(question.lower().split()).strip(" ?.!")
+        queries = [
+            q for q in queries if " ".join(q.lower().split()).strip(" ?.!") != original
+        ]
+        if queries:
+            noun = "search" if len(queries) == 1 else "searches"
+            progress.status(f"Trying {len(queries)} better {noun}")
+        return queries

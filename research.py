@@ -50,6 +50,12 @@ def print_answer(
 
     print_sources(answer)
 
+    if show_evidence and answer.queries:
+        print()
+        print("Extra searches used:")
+        for query in answer.queries:
+            print(f"  · {query}")
+
     if show_evidence and answer.evidence:
         print()
         print("Evidence sent to the model:")
@@ -77,6 +83,7 @@ def ask(researcher: Researcher, question: str, args: argparse.Namespace) -> Answ
                         {"n": s.n, "title": s.title, "url": s.url}
                         for s in answer.sources
                     ],
+                    "queries": answer.queries,
                     "timings": {k: round(v, 3) for k, v in answer.timings.items()},
                 },
                 indent=2,
@@ -218,6 +225,12 @@ def main() -> None:
     parser.add_argument("--show-evidence", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--quiet", action="store_true", help="hide progress lines")
+    parser.add_argument(
+        "--rephrase",
+        choices=("auto", "always", "off"),
+        default="auto",
+        help="model-written search queries: only when needed, always, or never",
+    )
     args = parser.parse_args()
 
     progress.set_enabled(not args.quiet)
@@ -229,6 +242,7 @@ def main() -> None:
         max_sources=args.sources,
         max_evidence_tokens=args.evidence_tokens,
         max_answer_tokens=args.max_new_tokens,
+        rephrase=args.rephrase,
     )
 
     try:

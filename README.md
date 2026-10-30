@@ -30,7 +30,7 @@ EOF
 
 Options: `--sources 5`, `--evidence-tokens 700`, `--max-new-tokens 64`,
 `--show-evidence`, `--json`, `--no-search`, `--no-warmup`, `--quiet`,
-`--device CPU`.
+`--rephrase auto|always|off`, `--device CPU`.
 
 ### Browsing sources
 
@@ -72,10 +72,36 @@ The last five answers are kept in memory (full page text capped at 120k
 characters per source), so `history` / `pick` can revisit earlier pulls without
 searching again.
 
+### Search refinement
+
+Vague wording ("can you tell me who…", two-part questions, comparisons) is
+rewritten into a couple of keyword searches before searching. Plain factual
+questions are left alone unless the first attempt is weak — no results, fewer
+than two usable pages, no evidence, or evidence that covers less than 60% of
+the question (weighted by word length, so a stray "2026" can't mask a missing
+name).
+
+When it runs, the model gets one short call ("at most 2 keyword queries, one
+per line"). Output is parsed defensively: full questions, quoted prose, lines
+longer than 10 words, and duplicates of the original query are discarded, with
+a deterministic keyword fallback if nothing survives. Extra results are merged
+behind the original ones, only unseen URLs are fetched, and the better evidence
+pack wins — but only if it also covers at least as much of the question.
+
+`--rephrase auto` (default) does the above, `always` forces it, `off` disables
+it. `--show-evidence` lists the extra searches used, and `--json` includes them
+under `queries`.
+
+The first refined question in a session pays a one-time kernel compile for the
+query prompt (~20 s); after that the call is ~1–2 s. A simple question never
+pays it at all.
+
 ## How it works
 
 ```
 question
+   |
+   +--> refine.py   chatty/weak? one model call -> up to 2 extra queries
    |
    v
 search.py     ddgs, tries several engines, 2 results per domain
