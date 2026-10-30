@@ -212,6 +212,26 @@ both parts, so one unsupported half could sink the other. Now:
 The 1.5B only does this when the evidence actually contains the name — if the
 fetched pages never mention it, the whole answer is still a refusal, correctly.
 
+## Benchmark
+
+`bench/qa.py` runs a fixed set of 19 questions through the real pipeline —
+search, fetch, compression and generation — and scores each answer.
+
+```bash
+.venv/bin/python bench/qa.py                                  # default model
+.venv/bin/python bench/qa.py --model models/qwen2.5-3b-ov-int4
+.venv/bin/python bench/qa.py --limit 5 --rephrase off
+```
+
+Each case expects either any of a few substrings or a refusal. Numeric
+expectations are compared within 5%, so `260,644,372` and `about 260 million`
+both satisfy the population question. Results go to
+`/tmp/opencode/bench/<model>.jsonl` (one JSON object per question, including
+timings, coverage, extra queries and sources) and a summary beside it.
+
+Current 1.5B result: **16/19 pass**, median 28.3 s, of which ~20 s is
+generation alone.
+
 ## Known limitations
 
 - **OpenVINO compiles a kernel per prompt shape.** The first question of a
