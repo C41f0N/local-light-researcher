@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import time
+from pathlib import Path
 
 import openvino_genai as ov_genai
 
@@ -66,6 +68,21 @@ class _TokenTicker(ov_genai.StreamerBase):
 
 
 
+def _template_takes_enable_thinking(model_dir: str) -> bool:
+    """True when the chat template understands ``enable_thinking`` (Qwen3).
+
+    Reading the template is cheaper and more reliable than guessing from the
+    directory name, and templates without the variable ignore the kwarg.
+    """
+    try:
+        config = json.loads(
+            (Path(model_dir) / "tokenizer_config.json").read_text()
+        )
+    except (OSError, ValueError):
+        return False
+    return "enable_thinking" in str(config.get("chat_template", ""))
+
+
 class LocalLLM:
     """Thin wrapper around an OpenVINO GenAI int4 pipeline."""
 
@@ -76,17 +93,26 @@ class LocalLLM:
         self.pipe = ov_genai.LLMPipeline(model_dir, device)
         self.tokenizer = self.pipe.get_tokenizer()
         self._shapes: set[int] = set()
+        self._no_think = _template_takes_enable_thinking(model_dir)
         self.last_stats: tuple[int, float, float] = (0, 0.0, 0.0)
         progress.status("Model ready")
 
     # -- prompt construction -------------------------------------------------
     def _render(self, system: str, user: str) -> str:
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        if self._no_think:
+            # Qwen3 thinks by default, which would spend the whole answer
+            # budget on  thinking and leave nothing for the grounded line.
+            return self.tokenizer.apply_chat_template(
+                messages,
+                add_generation_prompt=True,
+                extra_context={"enable_thinking": False},
+            )
         return self.tokenizer.apply_chat_template(
-            [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            add_generation_prompt=True,
+            messages, add_generation_prompt=True
         )
 
     def _encode(self, text: str) -> list[int]:
@@ -147,6 +173,9 @@ class LocalLLM:
         elapsed = time.perf_counter() - start
 
         text = result.texts[0] if hasattr(result, "texts") else str(result)
+        # A template that ignored enable_thinking may still leave a stray
+        # close tag at the start of the answer; it is never content.
+        text = text.strip().removeprefix("</think>").strip()
         rate = ticker.decode_rate()
         self.last_stats = (ticker.tokens, elapsed, rate)
         return text.strip()

@@ -229,8 +229,23 @@ both satisfy the population question. Results go to
 `/tmp/opencode/bench/<model>.jsonl` (one JSON object per question, including
 timings, coverage, extra queries and sources) and a summary beside it.
 
-Current 1.5B result: **16/19 pass**, median 28.3 s, of which ~20 s is
-generation alone.
+Current results (19 questions, `--rephrase auto`, default settings):
+
+| Model | Size | Pass | Median | Generate | Peak RSS |
+|---|---|---|---|---|---|
+| Qwen2.5-1.5B int4 | 0.89 GB | 16/19 | 28.3 s | 20.4 s | 2.3 GB |
+| **Qwen3-1.7B int4** | 1.21 GB | **18/19** | **26.0 s** | 20.8 s | 2.3 GB |
+| Qwen2.5-3B int4 (sym) | 1.78 GB | 17/19 | 55.6 s | 46.6 s | 4.0 GB |
+
+The 3B is twice as slow without being more accurate, so it is not the default.
+Qwen3-1.7B matches the 1.5B on speed while answering the questions both others
+got wrong (the 2022 World Cup, Trump's term numbers, Imran Khan's birth date).
+Its only failure is a question where search returned nothing at all.
+
+Qwen3 thinks by default, which would spend the whole answer budget on a
+reasoning trace. `llm.py` detects an `enable_thinking` variable in the chat
+template and renders with `extra_context={"enable_thinking": False}`, so the
+prompt ends with an empty `thinking` block and generation starts on the answer.
 
 ## Known limitations
 
