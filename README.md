@@ -30,7 +30,7 @@ EOF
 
 Options: `--sources 5`, `--evidence-tokens 700`, `--max-new-tokens 64`,
 `--show-evidence`, `--json`, `--no-search`, `--no-warmup`, `--quiet`,
-`--rephrase auto|always|off`, `--device CPU`.
+`--no-fire`, `--demo-fire`, `--rephrase auto|always|off`, `--device CPU`.
 
 ### Browsing sources
 
@@ -125,18 +125,26 @@ cite as `[1]`, and otherwise output `NOT IN SOURCES`.
 
 ### Progress output
 
-A single status line spins in place on stderr, so a 30 s wait feels alive
-without filling the terminal:
+On a terminal the status is a four-row block on stderr: a small Doom-style
+fire on the left and the current stage on the right. The fire starts as a few
+embers, grows while the model loads, and burns fully once the model is warm;
+after that it is the spinner for search, reading and generation, so the same
+animation covers the whole session. It is hidden while the REPL waits at the
+prompt.
 
 ```
-⠹ Waking up the model
-⠼ Searching the web
-⠴ Reading pages… 3/5
-⠦ Picking out the relevant parts
-⠇ Thinking… 24 tokens
+  ....  Waking up the model
+ :::::  6.4s
+ =**#*
+ @%##%
 ```
 
-It then clears and leaves the answer, followed by one quiet line:
+The fire is six columns wide and four terminal rows tall (two pixel rows per
+cell), with the bottom row as fuel. It is plain ASCII (`_` in two colours per
+cell) and costs ~0.1% of one core at 15 fps. `--demo-fire` plays the ignition
+without loading the model; `--no-fire` keeps the old one-line spinner.
+
+The block clears itself and leaves the answer, followed by one quiet line:
 
 ```
 Imran Khan is a Pakistani politician, cricketer, and philanthropist ...

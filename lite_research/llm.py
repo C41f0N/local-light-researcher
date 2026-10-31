@@ -93,6 +93,7 @@ class LocalLLM:
     def __init__(self, model_dir: str, device: str = "CPU") -> None:
         self.model_dir = model_dir
         self.device = device
+        progress.ignite()
         progress.status("Waking up the model")
         self.pipe = ov_genai.LLMPipeline(model_dir, device)
         self.tokenizer = self.pipe.get_tokenizer()
@@ -182,6 +183,9 @@ class LocalLLM:
         text = text.strip().removeprefix("</think>").strip()
         rate = ticker.decode_rate()
         self.last_stats = (ticker.tokens, elapsed, rate)
+        # The first answer also compiles the prompt shape, which is most of the
+        # "warmup" in one-shot mode; flare up as soon as it lands.
+        progress.burn()
         return text.strip()
 
     def write_queries(self, question: str, max_new_tokens: int = 48) -> str:
@@ -201,4 +205,5 @@ class LocalLLM:
             max_new_tokens=max_new_tokens,
             label="Warming up (only on the first run)",
         )
+        progress.burn()
         progress.status("Ready")

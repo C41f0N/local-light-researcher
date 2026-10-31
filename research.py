@@ -225,6 +225,12 @@ def main() -> None:
     parser.add_argument("--show-evidence", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--quiet", action="store_true", help="hide progress lines")
+    parser.add_argument("--no-fire", action="store_true", help="keep the status line flat")
+    parser.add_argument(
+        "--demo-fire",
+        action="store_true",
+        help="show the startup fire without loading the model",
+    )
     parser.add_argument(
         "--rephrase",
         choices=("auto", "always", "off"),
@@ -234,26 +240,37 @@ def main() -> None:
     args = parser.parse_args()
 
     progress.set_enabled(not args.quiet)
+    progress.set_fire(not args.no_fire)
+    if args.demo_fire:
+        progress.demo_fire()
+        return
     question = " ".join(args.question).strip()
 
-    researcher = Researcher(
-        model_dir=args.model,
-        device=args.device,
-        max_sources=args.sources,
-        max_evidence_tokens=args.evidence_tokens,
-        max_answer_tokens=args.max_new_tokens,
-        rephrase=args.rephrase,
-    )
-
+    researcher = None
     try:
+        researcher = Researcher(
+            model_dir=args.model,
+            device=args.device,
+            max_sources=args.sources,
+            max_evidence_tokens=args.evidence_tokens,
+            max_answer_tokens=args.max_new_tokens,
+            rephrase=args.rephrase,
+        )
         if not question:
             if not args.no_warmup:
                 researcher.warmup()
             repl(researcher, args)
         else:
             ask(researcher, question, args)
+    except KeyboardInterrupt:
+        # Ctrl-C mid-question should leave a clean prompt, not a traceback.
+        progress.cool()
+        print()
     finally:
-        researcher.close()
+        if researcher is not None:
+            researcher.close()
+        else:
+            progress.cool()
 
 
 if __name__ == "__main__":

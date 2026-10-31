@@ -110,6 +110,7 @@ class Researcher:
 
     def close(self) -> None:
         self.fetcher.close()
+        progress.cool()
 
     def __enter__(self) -> "Researcher":
         return self

@@ -1,9 +1,10 @@
 """Friendly in-place progress for a slow local model.
 
-On a terminal this is a single animated status line that updates in place, so
-the user sees motion and a short phrase ("Searching the web", "Thinking… 24
-tokens") instead of a wall of timestamped log lines. When stderr is not a
-terminal (piping, CI, ``--json``) it degrades to one plain line per stage.
+On a terminal the status is a small four-row block: the Doom fire on the left
+and the current stage on the right. The fire ignites while the model loads,
+burns full once it is warm, and acts as the spinner for later stages. When
+stderr is not a terminal (piping, CI, ``--json``) it degrades to one plain line
+per stage, exactly as before.
 """
 from __future__ import annotations
 
@@ -11,34 +12,62 @@ import atexit
 import shutil
 import sys
 import threading
+import time
+
+from .fire import Fire, supports_color
 
 _FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _TICK = 0.12
+_FIRE_TICK = 1 / 15
+_FIRE_ROWS = 4
+_IGNITE_SECONDS = 10.0
+_IGNITE_CAP = 0.6
+_BURN_SECONDS = 1.8
 
 _enabled = True
+_fire_on = True
 _lock = threading.RLock()
 _message = ""
 _key = ""
+_stage_key = ""
+_stage_at = 0.0
 _frame = 0
 _rendered = False
+_block_rows = 0
+_cursor_hidden = False
 _thread: threading.Thread | None = None
 _stop = threading.Event()
 _tty = sys.stderr.isatty()
+
+_fire: Fire | None = None
+_fire_mode: str | None = None  # "ignite", "full", or None when cold
+_fire_heat = 0.0
+_fire_started = 0.0
+_burn_from = 0.0
+_warm = False
 
 
 def set_enabled(value: bool) -> None:
     global _enabled
     _enabled = value
     if not value:
-        clear()
+        cool()
 
 
 def is_enabled() -> bool:
     return _enabled
 
 
+def set_fire(value: bool) -> None:
+    """Turn the fire on or off (``--no-fire``)."""
+    global _fire_on
+    _fire_on = value
+    if not value:
+        cool()
+
+
 def is_tty() -> bool:
-    """True when the status line can be redrawn in place."""
+    """True when the status can be redrawn in place."""
     return _enabled and _tty
 
 
@@ -46,10 +75,106 @@ def _width() -> int:
     return max(shutil.get_terminal_size((80, 24)).columns - 2, 20)
 
 
+def _use_fire() -> bool:
+    """The block needs the fire, a message, a TTY and room for text."""
+    return bool(
+        _enabled
+        and _tty
+        and _fire_on
+        and _message
+        and _fire_mode is not None
+        and _fire is not None
+        and _width() >= 30
+    )
+
+
+def _heat_now(now: float) -> float:
+    if _fire_mode == "ignite":
+        return min(
+            _IGNITE_CAP,
+            (now - _fire_started) / _IGNITE_SECONDS * _IGNITE_CAP,
+        )
+    if _fire_mode == "full":
+        if _fire_heat >= 1.0:
+            return 1.0
+        grown = _burn_from + (now - _fire_started) / _BURN_SECONDS * (1.0 - _burn_from)
+        return min(1.0, grown)
+    return 0.0
+
+
+def _render_block_locked() -> None:
+    global _block_rows, _rendered, _cursor_hidden
+    rows = _FIRE_ROWS
+    colour = supports_color()
+    body = _fire.rows() if colour else _fire.mono_rows()  # type: ignore[union-attr]
+    if len(body) < rows:
+        body = body + [""] * (rows - len(body))
+
+    width = _width()
+    available = max(width - 8, 8)
+    lines: list[str] = []
+    for i in range(rows):
+        text = ""
+        if i == 1:
+            text = _message
+        elif i == 2 and _stage_at and _fire_heat > 0.02:
+            text = f"{time.perf_counter() - _stage_at:.1f}s"
+        if text:
+            if len(text) > available:
+                text = text[: available - 1] + "…"
+            if colour:
+                if i == 1:
+                    text = f"\x1b[1m{text}\x1b[0m"
+                else:
+                    text = f"\x1b[38;5;244m{text}\x1b[0m"
+            lines.append(f"{body[i]}  {text}")
+        else:
+            lines.append(body[i])
+
+    if _block_rows != rows:
+        # Reserve the block once, then keep the cursor on its first line.
+        if not _cursor_hidden:
+            sys.stderr.write("\x1b[?25l")
+            _cursor_hidden = True
+        sys.stderr.write("\n" * (rows - 1))
+        sys.stderr.write(f"\x1b[{rows - 1}A")
+        _block_rows = rows
+
+    for i, line in enumerate(lines):
+        sys.stderr.write("\r\x1b[2K" + line)
+        if i < rows - 1:
+            sys.stderr.write("\n")
+    sys.stderr.write(f"\r\x1b[{rows - 1}A")
+    sys.stderr.flush()
+    _rendered = True
+
+
+def _erase_block_locked() -> None:
+    global _block_rows, _cursor_hidden
+    if not _block_rows:
+        return
+    for i in range(_block_rows):
+        sys.stderr.write("\r\x1b[2K")
+        if i < _block_rows - 1:
+            sys.stderr.write("\n")
+    sys.stderr.write(f"\r\x1b[{_block_rows - 1}A")
+    _block_rows = 0
+    if _cursor_hidden:
+        sys.stderr.write("\x1b[?25h")
+        _cursor_hidden = False
+
+
 def _render_locked() -> None:
     global _rendered
-    if not (_enabled and _tty and _message):
+    if not (_enabled and _tty):
         return
+    if _use_fire():
+        _render_block_locked()
+        return
+    if not _message:
+        return
+    if _block_rows:
+        _erase_block_locked()
     line = f"{_FRAMES[_frame % len(_FRAMES)]} {_message}"
     sys.stderr.write(f"\r\x1b[2K{line[: _width()]}")
     sys.stderr.flush()
@@ -57,13 +182,17 @@ def _render_locked() -> None:
 
 
 def _animate() -> None:
-    global _frame
-    while not _stop.wait(_TICK):
+    global _frame, _fire_heat
+    while not _stop.wait(_FIRE_TICK if _fire_mode else _TICK):
         with _lock:
-            if not _message:
-                continue
-            _frame += 1
-            _render_locked()
+            if _fire_mode is not None and _fire is not None and _message:
+                _frame += 1
+                _fire_heat = _heat_now(time.perf_counter())
+                _fire.step(_fire_heat)
+                _render_locked()
+            elif _message:
+                _frame += 1
+                _render_locked()
 
 
 def _ensure_thread() -> None:
@@ -74,39 +203,138 @@ def _ensure_thread() -> None:
 
 
 def status(message: str) -> None:
-    """Show a status phrase, updating the line in place on a terminal."""
-    global _message, _key
+    """Show a status phrase, growing the fire once the model is warm."""
+    global _message, _key, _stage_key, _stage_at, _fire_mode, _fire_started, _burn_from
     if not _enabled:
         return
     _ensure_thread()
+    key = message.split("…")[0].strip()
+    now = time.perf_counter()
     with _lock:
-        key = message.split("…")[0].strip()
+        _message = message
         if not _tty:
             if key != _key:
                 _key = key
                 print(key, file=sys.stderr, flush=True)
             return
-        _message = message
+        if key != _stage_key:
+            _stage_key = key
+            _stage_at = now
+        # After warmup every stage gets the full fire; between stages it is
+        # hidden by clear() and comes straight back here.
+        if _warm and _fire_on and _fire_mode is None:
+            _fire_mode = "full"
+            _fire_started = now
+            _burn_from = _fire_heat
         _render_locked()
 
 
+def ignite() -> None:
+    """Start the slow fire-up that runs while the model is being built."""
+    global _fire, _fire_mode, _fire_started, _fire_heat, _warm
+    if not (_enabled and _tty and _fire_on):
+        return
+    with _lock:
+        _warm = False
+        _fire = Fire()
+        _fire_heat = 0.0
+        _fire_mode = "ignite"
+        _fire_started = time.perf_counter()
+        _ensure_thread()
+
+
+def burn() -> None:
+    """The model is warm: grow the fire to full and keep it there."""
+    global _fire, _fire_mode, _fire_started, _burn_from, _warm
+    _warm = True
+    if not (_enabled and _tty and _fire_on):
+        return
+    with _lock:
+        if _fire is None:
+            _fire = Fire()
+        _fire_mode = "full"
+        _fire_started = time.perf_counter()
+        _burn_from = _fire_heat
+
+
+def cool() -> None:
+    """Hide the fire and forget the heat (idle, exit, ``--no-fire``)."""
+    global _fire, _fire_mode, _fire_heat, _warm
+    with _lock:
+        _fire_mode = None
+        _fire = None
+        _fire_heat = 0.0
+        _warm = False
+        clear()
+
+
 def clear() -> None:
-    """Erase the status line."""
-    global _message, _key, _rendered
+    """Erase the status block."""
+    global _message, _key, _stage_key, _rendered, _fire_mode
     with _lock:
         _message = ""
         _key = ""
+        _stage_key = ""
+        # Keep the heat: the next stage reappears at full burn instantly.
+        _fire_mode = None
         if _rendered and _tty:
-            sys.stderr.write("\r\x1b[2K")
+            if _block_rows:
+                _erase_block_locked()
+            else:
+                sys.stderr.write("\r\x1b[2K")
             sys.stderr.flush()
-            _rendered = False
+        _rendered = False
 
 
 def done(message: str = "") -> None:
-    """Clear the status line, then optionally leave one quiet summary line."""
+    """Clear the status block, then optionally leave one quiet summary line."""
     clear()
     if _enabled and message:
         print(message, file=sys.stderr, flush=True)
+
+
+def demo_fire(seconds: float = 11.0) -> None:
+    """Run the ignition animation without loading a model."""
+    global _fire, _fire_mode, _fire_started, _fire_heat, _burn_from
+    global _message, _stage_key, _stage_at
+    set_fire(True)
+    if not (_enabled and _tty):
+        fire = Fire()
+        for step in range(13):
+            heat = step / 12
+            for _ in range(6):
+                fire.step(heat)
+            print(f"heat {heat:.2f} rows={fire.bright_rows()}")
+            for line in fire.mono_rows():
+                print("  " + line)
+            print()
+        return
+
+    _ensure_thread()
+    with _lock:
+        _fire = Fire()
+        _fire_heat = 0.0
+        _fire_mode = "ignite"
+        _fire_started = time.perf_counter()
+        _message = "Warming up (demo)"
+        _stage_key = _message
+        _stage_at = _fire_started
+        _render_locked()
+    try:
+        time.sleep(min(8.0, seconds))
+        with _lock:
+            _fire_mode = "full"
+            _fire_started = time.perf_counter()
+            _burn_from = _fire_heat
+            _message = "Ready"
+            _stage_key = "Ready"
+            _stage_at = time.perf_counter()
+            _render_locked()
+        time.sleep(max(0.0, seconds - 8.0))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cool()
 
 
 atexit.register(clear)
