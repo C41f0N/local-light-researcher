@@ -124,6 +124,8 @@ class Researcher:
         return answer
 
     def _ask(self, question: str, use_search: bool = True) -> Answer:
+        # The fire is only for model runs; search/fetch/compress use a spinner.
+        progress.set_fire_allowed(False)
         timings: dict[str, float] = {}
 
         if not use_search:
@@ -132,6 +134,7 @@ class Researcher:
                 question,
                 system=FREEFORM_PROMPT,
                 max_new_tokens=self.max_answer_tokens,
+                stream=True,
             )
             timings["generate"] = time.perf_counter() - t
             return Answer(text, [], False, timings)
@@ -229,6 +232,7 @@ class Researcher:
         raw = self.llm.answer(
             user_content,
             max_new_tokens=self.max_answer_tokens,
+            stream=True,
         )
         timings["generate"] = time.perf_counter() - t
 

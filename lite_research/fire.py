@@ -1,11 +1,14 @@
 """The classic Doom/demoscene fire, rendered into a few terminal cells.
 
-The simulation is Lode Vandevenne's version: the bottom row is refilled with
-random fuel every frame, and each pixel above it becomes the average of the
-three pixels below plus the one two rows down, so the flame cools as it rises.
-A small rightward wind makes it lean. The palette is a hand-picked orange/red
-ramp in xterm-256 colours; heat scales how much fuel is available, which is
-what makes the fire grow from embers to a full burn.
+The bottom row is a small hill (mound) of permanent fuel: highest in the
+centre and tapering to the sides, so the fire reads as a bonfire instead of a
+flat line. The fuel starts black like coal and ignites as heat rises. Heat
+then diffuses upward one row at a time, each pixel blending with its
+previous value, so the flame takes time to build from embers to a full burn
+instead of snapping into shape or translating upward as a single block. A
+small rightward wind makes it lean. The palette is a hand-picked orange/red ramp
+that ends in bright yellow at the hottest core; heat scales how much fuel is
+available, which is what makes the fire grow from embers to a full burn.
 
 On top of that the flame is given a bonfire silhouette: a cone that is full
 width at the fuel and narrows to a tip, with a little sway and per-column
@@ -25,9 +28,9 @@ import random
 import sys
 import time
 
-# Black -> maroon -> red -> orange -> amber. Deliberately no white: the top of
-# the ramp should read as hot amber, not a blown-out highlight.
-PALETTE = (16, 52, 88, 124, 160, 196, 202, 208, 214)
+# Black -> maroon -> red -> orange -> gold -> bright yellow. No white: the
+# peak should read as a hot yellow core, not a blown-out highlight.
+PALETTE = (16, 52, 88, 124, 160, 196, 202, 208, 214, 220, 226)
 
 GLYPH = "▄"
 _SOLID = " .:-=+*#%@"
@@ -36,19 +39,27 @@ _SOLID = " .:-=+*#%@"
 # whole block glow instead of only the fuel row.
 _GAMMA = 0.55
 
+# Tracks the current frame's peak intensity so the yellow/gold bands can be
+# relative to the actual heat instead of an absolute (unreachable) threshold.
+_CURRENT_PEAK = 255.0
+
 # Lode's divisor is a sum of four neighbours. 0.22 keeps ~88% of the heat per
 # row: the taller 14-pixel grid needs a little more retention than the old
 # 8-pixel one, otherwise the tip goes out before it reaches the top.
 _COOLING = 0.22
 
+# Smoke: pixels below this intensity render as grey smoke instead of fire.
+_SMOKE_THRESHOLD = 20
+_SMOKE_COLOR = 234  # very dark grey (near-black) smoke in xterm-256
+
 # Fuel grows quadratically with heat, so the first few seconds of warmup are
 # embers rather than an already-roaring fire.
-_FUEL_EXPONENT = 2.0
+_FUEL_EXPONENT = 1.5
 
 # Bonfire silhouette: fraction of the full width at the tip, how quickly the
 # cone opens towards the fuel, and how far the flame leans side to side.
-_TAPER_TIP = 0.18
-_TAPER_POWER = 0.72
+_TAPER_TIP = 0.4
+_TAPER_POWER = 0.5
 _TAPER_SWAY = 1.2
 
 
@@ -82,8 +93,16 @@ def _color(value: int) -> int:
     """
     if value <= 3:
         return PALETTE[0]
-    index = int((value / 255) ** _GAMMA * (len(PALETTE) - 1))
-    return PALETTE[min(index, len(PALETTE) - 1)]
+    # Relative thresholds: the hottest ~quarter of the current frame is yellow
+    # and the next band gold, so yellow is visible at every heat level, not
+    # only at full burn.
+    peak = _CURRENT_PEAK or 255
+    if value >= int(peak * 0.7):
+        return PALETTE[-1]  # 226 bright yellow
+    if value >= int(peak * 0.45):
+        return PALETTE[-2]  # 220 gold
+    index = int((value / max(peak * 0.45, 1)) ** _GAMMA * (len(PALETTE) - 3))
+    return PALETTE[min(index, len(PALETTE) - 3)]
 
 
 def supports_color() -> bool:
@@ -100,8 +119,8 @@ class Fire:
 
     def __init__(
         self,
-        width: int = 8,
-        height: int = 14,
+        width: int = 10,
+        height: int = 8,
         wind: float = 0.25,
         decay: int = 8,
         cooling: float = _COOLING,
@@ -116,18 +135,36 @@ class Fire:
         self.grid = [[0] * width for _ in range(height)]
         self.mask = _taper_mask(width, height)
 
-    def step(self, heat: float = 1.0) -> None:
-        """Advance one frame. ``heat`` 0..1 controls fuel and flame height."""
+    def step(self, heat: float = 1.0, oxygen: float | None = None) -> None:
+        """Advance one frame.
+
+        ``heat`` 0..1 controls fuel and flame height; ``oxygen`` (defaulting
+        to ``heat``) rises with progress and lets the flame burn taller and
+        hotter as it climbs, instead of igniting every row at once.
+        """
         heat = max(0.0, min(1.0, heat))
+        if oxygen is None:
+            oxygen = heat
+        oxygen = max(0.0, min(1.0, oxygen))
         w, h = self.width, self.height
         fuel = int(255 * heat**_FUEL_EXPONENT)
 
+        # Permanent fuel at the base: a small hill (mound) of coal that is
+        # highest in the centre and tapers to the sides, so the fire reads as a
+        # bonfire instead of a flat line. The fuel starts black (coal) and
+        # ignites as heat rises. A little jitter keeps the base flickering.
         bottom = self.grid[h - 1]
+        centre = (w - 1) / 2.0
         for x in range(w):
-            # Keep a little variation in the fuel even at full heat so the
-            # base flickers; at low heat the whole row is dim and sparse.
-            low = fuel // 4
-            bottom[x] = random.randint(low, fuel) if fuel else 0
+            # Hill profile: peaks at the centre, tapers to the sides.
+            t = abs(x - centre) / max(centre, 1.0)
+            # Wider base (stays high across more columns) with less-powered
+            # edges, so the mound reads as a broader bonfire base.
+            hill = max(0.1, 1.0 - t ** 3)
+            bottom[x] = (
+                int((fuel - random.randint(0, max(1, fuel // 16))) * hill)
+                if fuel else 0
+            )
 
         rnd = random.random
         randint = random.randint
@@ -139,17 +176,29 @@ class Fire:
                 # Wind samples one column to the right, which leans the whole
                 # column without tearing the flame apart.
                 shift = 1 if rnd() < self.wind else 0
-                value = int(
+                computed = int(
                     (
                         below[(x - 1 + shift) % w]
                         + below[(x + shift) % w]
                         + below[(x + 1 + shift) % w]
                         + two[(x + shift) % w]
                     )
-                    * self.cooling
+                    * (self.cooling * (1.0 - 0.25 * oxygen) if self.cooling * (1.0 - 0.25 * oxygen) > 0.10 else 0.10)
                 )
-                value -= randint(0, self.decay)
-                row[x] = value if value > 0 else 0
+                computed -= randint(0, self.decay)
+                if computed < 0:
+                    computed = 0
+                # Blend with the previous value so heat takes time to climb:
+                # the flame builds from the base instead of appearing fully
+                # formed, and the pattern stays in place rather than scrolling.
+                row[x] = (row[x] + computed) // 2
+
+        # Track the frame's peak so _color can make yellow relative to the
+        # actual heat, keeping a visible hot core at every heat level.
+        global _CURRENT_PEAK
+        _CURRENT_PEAK = max(
+            self.lit(y, x) for y in range(self.height) for x in range(self.width)
+        ) or _CURRENT_PEAK
 
     # -- rendering -----------------------------------------------------------
     def lit(self, y: int, x: int) -> int:
@@ -166,8 +215,22 @@ class Fire:
         for y in range(0, self.height, 2):
             cells = []
             for x in range(self.width):
-                up = _color(self.lit(y, x))
-                low = _color(self.lit(y + 1, x)) if y + 1 < self.height else up
+                up_raw = self.lit(y, x)
+                low_raw = self.lit(y + 1, x) if y + 1 < self.height else up_raw
+                up = _color(up_raw)
+                low = _color(low_raw) if y + 1 < self.height else up
+                # Smoke: the coolest non-zero pixels render as grey smoke instead
+                # of fire, so the flame tapers into a smoky haze. The threshold
+                # is relative to the current peak so smoke only appears at the
+                # edges, never replacing the whole flame at low heat.
+                smoke_threshold = max(4, int(_CURRENT_PEAK * 0.2))
+                if up_raw == 0 and low_raw == 0:
+                    cells.append(" ")
+                    continue
+                if up_raw < smoke_threshold and low_raw < smoke_threshold:
+                    smoke = f"\x1b[38;5;{_SMOKE_COLOR}m░"
+                    cells.append(f"\x1b[49m{smoke}")
+                    continue
                 if up == PALETTE[0] and low == PALETTE[0]:
                     cells.append(" ")
                     continue
@@ -188,6 +251,13 @@ class Fire:
             for x in range(self.width):
                 up = self.lit(y, x)
                 low = self.lit(y + 1, x) if y + 1 < self.height else up
+                if up == 0 and low == 0:
+                    line.append(" ")
+                    continue
+                smoke_threshold = max(4, int(_CURRENT_PEAK * 0.2))
+                if up < smoke_threshold and low < smoke_threshold:
+                    line.append("·")
+                    continue
                 value = max(up, low) / 255
                 index = int(value**_GAMMA * (len(_SOLID) - 1))
                 line.append(_SOLID[min(index, len(_SOLID) - 1)])
@@ -198,7 +268,11 @@ class Fire:
         """One character per pixel row, for tests and piped snapshots."""
         return [
             "".join(
-                _SOLID[min(self.lit(y, x) * len(_SOLID) // 256, len(_SOLID) - 1)]
+                "·"
+                if 0 < self.lit(y, x) < max(4, int(_CURRENT_PEAK * 0.2))
+                else _SOLID[
+                    min(self.lit(y, x) * len(_SOLID) // 256, len(_SOLID) - 1)
+                ]
                 for x in range(self.width)
             )
             for y in range(self.height)

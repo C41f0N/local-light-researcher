@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import time
 
 import openvino_genai as ov_genai
@@ -31,34 +32,84 @@ QUESTION_MARKER = "\n\nQUESTION:"
 
 
 class _TokenTicker(ov_genai.StreamerBase):
-    """Report generation progress by token count, at most every 8 tokens.
+    """Count tokens and, when ``stream`` is set, print them live.
 
     Decode speed is ~10 tok/s on this CPU, so an unreported 64-token answer
-    looks frozen for ~6 s. Tokens are counted, not printed: the final text is
-    tidied and validated before the user sees it.
+    looks frozen for ~6 s. When streaming, the text is written to stderr as it
+    is produced; otherwise only the token count is tracked and the final text
+    is tidied and validated before the user sees it.
     """
 
-    def __init__(self, label: str = "thinking") -> None:
+    def __init__(
+        self,
+        label: str = "thinking",
+        stream: bool = False,
+        tokenizer=None,
+    ) -> None:
         super().__init__()
         self.label = label
+        self.stream = stream
+        self._tokenizer = tokenizer
         self.tokens = 0
         self.first_at = 0.0
         self.last_at = 0.0
         self._next_report = 8
+        self._chunks: list[str] = []
+        self._streaming = False
+        if stream:
+            # Keep the fire animating in place while tokens stream below it.
+            progress.start_streaming()
+            self._streaming = True
+
+    def _detok(self, token) -> str:  # noqa: ANN001
+        if isinstance(token, str):
+            return token
+        if isinstance(token, (list, tuple)):
+            ids = list(token)
+        else:
+            ids = [token]
+        try:
+            return self._tokenizer.decode(ids) if hasattr(self, "_tokenizer") else ""
+        except Exception:
+            return ""
 
     def write(self, token) -> ov_genai.StreamingStatus:  # noqa: ANN001
         now = time.perf_counter()
         if not self.first_at:
             self.first_at = now
         self.last_at = now
-        self.tokens += 1 if isinstance(token, int) else len(token)
-        if self.tokens >= self._next_report:
+
+        text = self._detok(token)
+        if isinstance(token, int):
+            self.tokens += 1
+        elif isinstance(token, (list, tuple)):
+            self.tokens += len(token)
+        else:
+            self.tokens += max(1, len(str(token).split()))
+
+        if text:
+            self._chunks.append(text)
+            if self.stream:
+                sys.stderr.write(text)
+                sys.stderr.flush()
+                progress.note_stream(text)
+
+        if not self.stream and self.tokens >= self._next_report:
             self._next_report = self.tokens + 8
             progress.status(f"{self.label}… {self.tokens} tokens")
         return ov_genai.StreamingStatus.RUNNING
 
     def end(self) -> None:
-        pass
+        if self.stream:
+            sys.stderr.write("\n")
+            sys.stderr.flush()
+            progress.note_stream("\n")
+        if self._streaming:
+            progress.stop_streaming()
+            self._streaming = False
+
+    def streamed_text(self) -> str:
+        return "".join(self._chunks)
 
     def decode_rate(self) -> float:
         span = self.last_at - self.first_at
@@ -94,12 +145,14 @@ class LocalLLM:
         self.model_dir = model_dir
         self.device = device
         progress.ignite()
+        progress.set_fire_allowed(True)
         progress.status("Waking up the model")
         self.pipe = ov_genai.LLMPipeline(model_dir, device)
         self.tokenizer = self.pipe.get_tokenizer()
         self._shapes: set[int] = set()
         self._no_think = _template_toggles_thinking(self.tokenizer)
         self.last_stats: tuple[int, float, float] = (0, 0.0, 0.0)
+        self.last_streamed: bool = False
         progress.status("Model ready")
 
     # -- prompt construction -------------------------------------------------
@@ -156,9 +209,18 @@ class LocalLLM:
         max_new_tokens: int = 64,
         label: str = "Thinking",
         fit: bool = True,
+        stream: bool = False,
     ) -> str:
+        stream = stream and progress.is_enabled()
+        # The fire belongs to model runs, not search/fetch stages.
+        progress.set_fire_allowed(True)
+        progress.burn()
         body = self._fit(system, user_content) if fit else user_content
         prompt = self._pad_to_bucket(system, body)
+
+        # Render the fire block (at full heat) before streaming starts, so
+        # freeze() has a block to hold and tokens print underneath it.
+        progress.status(f"{label}…")
 
         config = ov_genai.GenerationConfig()
         config.max_new_tokens = max_new_tokens
@@ -166,18 +228,30 @@ class LocalLLM:
         config.repetition_penalty = 1.05
         config.apply_chat_template = False
 
-        ticker = _TokenTicker(label)
+        ticker = _TokenTicker(label, stream=stream, tokenizer=self.tokenizer)
         n_prompt = self._count(prompt)
         if n_prompt not in self._shapes:
             self._shapes.add(n_prompt)
-            progress.status(f"{label}… (first time at this length, give it a moment)")
+            if not stream:
+                progress.status(f"{label}… (first time at this length, give it a moment)")
         else:
-            progress.status(f"{label}…")
+            if not stream:
+                progress.status(f"{label}…")
         start = time.perf_counter()
         result = self.pipe.generate(prompt, config, ticker)
         elapsed = time.perf_counter() - start
 
-        text = result.texts[0] if hasattr(result, "texts") else str(result)
+        # Prefer the text we streamed; fall back to the result object.
+        streamed = ticker.streamed_text().strip()
+        self.last_streamed = bool(streamed)
+        if streamed:
+            text = streamed
+        elif isinstance(result, str):
+            text = result
+        elif hasattr(result, "texts"):
+            text = result.texts[0]
+        else:
+            text = str(result)
         # A template that ignored enable_thinking may still leave a stray
         # close tag at the start of the answer; it is never content.
         text = text.strip().removeprefix("</think>").strip()

@@ -33,10 +33,11 @@ def print_sources(answer: Answer) -> None:
 
 
 def print_answer(
-    answer: Answer, show_evidence: bool = False, summary: str = ""
+    answer: Answer, show_evidence: bool = False, summary: str = "", streamed: bool = False
 ) -> None:
-    print()
-    print(answer.text)
+    if not streamed:
+        print()
+        print(answer.text)
     if answer.refused and answer.reason:
         hints = {
             "no_results": "no search results; try rephrasing.",
@@ -91,7 +92,10 @@ def ask(researcher: Researcher, question: str, args: argparse.Namespace) -> Answ
         )
     else:
         print_answer(
-            answer, show_evidence=args.show_evidence, summary=summary_line(answer)
+            answer,
+            show_evidence=args.show_evidence,
+            summary=summary_line(answer),
+            streamed=researcher.llm.last_streamed,
         )
     return answer
 
