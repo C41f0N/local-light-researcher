@@ -29,23 +29,38 @@ def search(
     max_results: int = 6,
     backends: tuple[str, ...] = DEFAULT_BACKENDS,
     timeout: int = 8,
+    stats: dict | None = None,
 ) -> list[SearchResult]:
-    """Return up to max_results web results, trying backends in order."""
+    """Return up to max_results web results, trying backends in order.
+
+    ``stats`` (optional) is filled with attempt/error counts so callers can
+    tell "the backends failed" apart from "the query genuinely found nothing".
+    """
+    if stats is not None:
+        stats["attempts"] = 0
+        stats["errors"] = 0
+        stats["empty"] = 0
     # ddgs intermittently returns nothing for a query that works seconds later,
-    # so give each backend a second chance before giving up.
-    for attempt in range(2):
+    # so give it three passes with a growing pause before giving up.
+    for attempt in range(3):
         for backend in backends:
             if attempt == 0 and backend == "auto":
                 progress.status("Searching the web")
             else:
                 retry = " · retrying" if attempt else ""
                 progress.status(f"Searching the web ({backend}){retry}")
+            if stats is not None:
+                stats["attempts"] += 1
             try:
                 raw = DDGS(timeout=timeout).text(
                     query, max_results=max_results * 2, backend=backend
                 )
             except Exception:
+                if stats is not None:
+                    stats["errors"] += 1
                 continue
+            if not raw and stats is not None:
+                stats["empty"] += 1
 
             results: list[SearchResult] = []
             per_domain: dict[str, int] = {}
@@ -70,7 +85,7 @@ def search(
 
             if results:
                 return results
-        if attempt == 0:
-            time.sleep(0.8)
+        if attempt < 2:
+            time.sleep(0.8 + 0.7 * attempt)
 
     return []

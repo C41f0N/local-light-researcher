@@ -47,12 +47,24 @@ def print_answer(
     print()
     print(answer.text)
     if answer.refused and answer.reason:
-        hints = {
-            "no_results": "no search results; try rephrasing.",
-            "no_evidence": "the pages had no usable text.",
-            "model_refused": "the model judged the evidence insufficient.",
-        }
-        print(f"  ({hints.get(answer.reason, answer.reason)})")
+        if answer.reason == "no_results":
+            query = answer.search_query
+            if answer.search_failed:
+                hint = (
+                    f"search backends failed for {query!r}; try again or rephrase."
+                    if query
+                    else "search backends failed; try again."
+                )
+            elif query:
+                hint = f"no search results for {query!r}; try rephrasing."
+            else:
+                hint = "no search results; try rephrasing."
+        else:
+            hint = {
+                "no_evidence": "the pages had no usable text.",
+                "model_refused": "the model judged the evidence insufficient.",
+            }.get(answer.reason, answer.reason)
+        print(f"  ({hint})")
 
     if summary:
         progress.done(f"  {summary}")
@@ -93,6 +105,8 @@ def ask(researcher: Researcher, question: str, args: argparse.Namespace) -> Answ
                         for s in answer.sources
                     ],
                     "queries": answer.queries,
+                    "search_query": answer.search_query,
+                    "search_failed": answer.search_failed,
                     "timings": {k: round(v, 3) for k, v in answer.timings.items()},
                 },
                 indent=2,

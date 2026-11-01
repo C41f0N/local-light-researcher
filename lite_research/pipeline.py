@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import re
 import sys
 import time
@@ -32,6 +33,19 @@ _ANAPHORA = re.compile(
 _FOLLOW_OPENER = re.compile(
     r"^\s*(?:and|also|then|what about|how about|what of)\b", re.IGNORECASE
 )
+# "Saher's stage name" points back at a person the sources introduced.
+_POSSESSIVE = re.compile(r"\b\w+['\u2019]s\b", re.IGNORECASE)
+
+
+def _similar(a: str, b: str) -> bool:
+    """Fuzzy token match for name spelling variants (Saher/Sehar/Sahar)."""
+    if a == b:
+        return True
+    if len(a) < 4 or len(b) < 4:
+        return False
+    if a[0] != b[0]:
+        return False
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
 
 # Follow-up glue that carries no retrieval signal; stripping it keeps the
 # coverage check from penalising natural phrasing.
@@ -77,6 +91,8 @@ class Answer:
     queries: list[str] = field(default_factory=list)
     rag_terms: list[str] = field(default_factory=list)
     reused: bool = False
+    search_query: str = ""
+    search_failed: bool = False
 
 
 def _strip_sentinel(text: str) -> str:
@@ -144,6 +160,8 @@ class Researcher:
         # Full documents from the last search, re-searched for a follow-up
         # before deciding to go out to the web again.
         self.last_docs: list = []
+        self._search_query = ""
+        self._search_failed = False
 
     def warmup(self) -> None:
         self.llm.warmup(self.max_answer_tokens)
@@ -235,11 +253,25 @@ class Researcher:
         """True when a question clearly leaves the current thread's subject."""
         if not self.thread:
             return False
-        if _ANAPHORA.search(question) or _FOLLOW_OPENER.search(question):
+        if (
+            _ANAPHORA.search(question)
+            or _FOLLOW_OPENER.search(question)
+            or _POSSESSIVE.search(question)
+        ):
             return False
-        thread_words = set(tokenize(" ".join(q for q, _ in self.thread)))
+        # Include the answers and the last search's page titles/snippets: a
+        # follow-up often names someone introduced by the sources ("what is
+        # Saher's stage name?") rather than repeating a word from the question.
+        thread_words = set(
+            tokenize(" ".join(f"{q} {a}" for q, a in self.thread))
+        )
+        thread_words |= set(
+            tokenize(" ".join(f"{d.title} {d.snippet}" for d in self.last_docs))
+        )
         q_words = set(tokenize(question))
-        return bool(q_words) and not (q_words & thread_words)
+        if not q_words:
+            return False
+        return not any(_similar(w, t) for w in q_words for t in thread_words)
 
     def _condense_query(self, question: str) -> str:
         """Turn a follow-up into a standalone search query."""
@@ -249,7 +281,11 @@ class Researcher:
         return self.llm.condense_query(self._thread_context(), question)
 
     def _collect_evidence(
-        self, question: str, new_topic: bool, timings: dict
+        self,
+        question: str,
+        new_topic: bool,
+        timings: dict,
+        query: str | None = None,
     ) -> tuple[Pack | None, list, list[str], list[str]]:
         """Search, fetch and compress. Returns (pack, results, queries, rag_terms)."""
         queries: list[str] = []
@@ -260,11 +296,27 @@ class Researcher:
             queries = self._write_queries(question, timings)
             wrote_queries = True
 
-        query = question
-        if self.thread_on and not new_topic and self.thread:
-            query = self._condense_query(question)
+        if query is None:
+            if self.thread_on and not new_topic and self.thread:
+                query = self._condense_query(question)
+            else:
+                query = question
+        if query != question:
+            progress.status(f"Searching: {query}")
         t = time.perf_counter()
-        results = search(query, max_results=self.max_sources)
+        stats: dict = {}
+        results = search(query, max_results=self.max_sources, stats=stats)
+        self._search_query = query
+        # A zero-result search is often a throttled backend, not a bad query.
+        # Retry with a keyword-only form that keeps the topic but drops the
+        # sentence glue (never the bare follow-up, which loses the subject).
+        if not results:
+            keywords = " ".join(tokenize(query))
+            if keywords and keywords != query:
+                results = search(keywords, max_results=self.max_sources, stats=stats)
+                if results:
+                    self._search_query = keywords
+        self._search_failed = not results and stats.get("errors", 0) > 0
         timings["search"] = time.perf_counter() - t
 
         pack: Pack | None = None
@@ -360,6 +412,8 @@ class Researcher:
         progress.set_fire_allowed(False)
         timings: dict[str, float] = {}
         rag_terms: list[str] = []
+        self._search_query = ""
+        self._search_failed = False
 
         if not use_search:
             t = time.perf_counter()
@@ -400,6 +454,7 @@ class Researcher:
             return Answer(
                 REFUSAL, [], True, timings, reason=reason, queries=queries,
                 rag_terms=rag_terms, reused=reused,
+                search_query=self._search_query, search_failed=self._search_failed,
             )
 
         t = time.perf_counter()
@@ -447,11 +502,14 @@ class Researcher:
                 queries=queries,
                 rag_terms=rag_terms,
                 reused=reused,
+                search_query=self._search_query,
+                search_failed=self._search_failed,
             )
 
         return Answer(
             text, pack.sources, False, timings, pack.text, queries=queries,
             rag_terms=rag_terms, reused=reused,
+            search_query=self._search_query, search_failed=self._search_failed,
         )
 
     def _write_queries(self, question: str, timings: dict[str, float]) -> list[str]:
