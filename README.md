@@ -35,7 +35,9 @@ Options: `--sources 5`, `--evidence-tokens 700`, `--max-new-tokens 64`,
 ### Browsing sources
 
 Every answer lists numbered sources, and in interactive mode you can read the
-pages behind them:
+pages behind them. The list can be hidden with `--no-sources` or toggled live
+with `Alt+S` (or `sources off` / `sources on`); toggling it back on reprints
+the current answer's sources.
 
 ```
 > who is sarim ahmed, the programmer

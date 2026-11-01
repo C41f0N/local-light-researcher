@@ -13,7 +13,7 @@ HELP = """\
 keys:
   Alt+F         follow-up mode on/off (keeps the conversation context)
   Alt+N         clear the context and leave follow-up mode
-  Alt+S         list the sources for the current answer
+  Alt+S         show or hide the source list (toggles live)
   Alt+H         this help
   Alt+Q         quit
 
@@ -22,6 +22,8 @@ commands:
   follow        same as Alt+F
   new           same as Alt+N
   sources, s    list the sources for the current answer
+  sources on/off/toggle
+                show or hide the source list under the answer
   url N         print a source URL
   open N        open a source in the default browser
   history, h    list the last few questions
@@ -42,7 +44,10 @@ def print_sources(answer: Answer) -> None:
 
 
 def print_answer(
-    answer: Answer, show_evidence: bool = False, summary: str = ""
+    answer: Answer,
+    show_evidence: bool = False,
+    summary: str = "",
+    show_sources: bool = True,
 ) -> None:
     print()
     print(answer.text)
@@ -69,7 +74,8 @@ def print_answer(
     if summary:
         progress.done(f"  {summary}")
 
-    print_sources(answer)
+    if show_sources:
+        print_sources(answer)
 
     if show_evidence and answer.queries:
         print()
@@ -117,6 +123,7 @@ def ask(researcher: Researcher, question: str, args: argparse.Namespace) -> Answ
             answer,
             show_evidence=args.show_evidence,
             summary=summary_line(answer),
+            show_sources=args.show_sources,
         )
     return answer
 
@@ -139,7 +146,9 @@ def _show_history(researcher: Researcher) -> None:
     print("  'pick N' to browse that answer's sources.")
 
 
-def _make_session(researcher: Researcher, state: dict) -> object | None:
+def _make_session(
+    researcher: Researcher, args: argparse.Namespace, state: dict
+) -> object | None:
     """A prompt_toolkit session with the pinned footer and Alt shortcuts."""
     if not sys.stdin.isatty():
         return None
@@ -168,13 +177,13 @@ def _make_session(researcher: Researcher, state: dict) -> object | None:
 
     @key_bindings.add("escape", "s")
     async def _sources(event) -> None:  # noqa: ANN001
+        args.show_sources = not args.show_sources
         answer = state.get("answer")
-        if answer is None:
-            await _say("ask something first.")
-        elif not answer.sources:
-            await _say("this answer has no sources.")
-        else:
+        if args.show_sources and answer is not None and answer.sources:
             await run_in_terminal(lambda: print_sources(answer))
+            await _say("sources: on")
+        else:
+            await _say(f"sources: {'on' if args.show_sources else 'off'}")
 
     @key_bindings.add("escape", "h")
     async def _help(event) -> None:  # noqa: ANN001
@@ -204,7 +213,7 @@ def repl(researcher: Researcher, args: argparse.Namespace) -> None:
     current: Answer | None = None
     current_question = ""
     state: dict = {"answer": None}
-    session = _make_session(researcher, state)
+    session = _make_session(researcher, args, state)
 
     while True:
         try:
@@ -240,6 +249,13 @@ def repl(researcher: Researcher, args: argparse.Namespace) -> None:
             print(f"evidence display: {'on' if args.show_evidence else 'off'}")
             continue
         if command in {"sources", "s"}:
+            if len(parts) > 1 and parts[1] in {"on", "off", "toggle"}:
+                if parts[1] == "toggle":
+                    args.show_sources = not args.show_sources
+                else:
+                    args.show_sources = parts[1] == "on"
+                print(f"sources display: {'on' if args.show_sources else 'off'}")
+                continue
             if current is None:
                 print("ask something first.")
             elif not current.sources:
@@ -260,7 +276,11 @@ def repl(researcher: Researcher, args: argparse.Namespace) -> None:
                 continue
             current_question, current = researcher.history[index - 1]
             print(f"\n{current_question}")
-            print_answer(current)
+            print_answer(
+                current,
+                show_evidence=args.show_evidence,
+                show_sources=args.show_sources,
+            )
             continue
 
         source_commands = {"read", "r", "url", "open", "o"}
@@ -321,6 +341,11 @@ def main() -> None:
     parser.add_argument("--no-search", action="store_true")
     parser.add_argument("--no-warmup", action="store_true")
     parser.add_argument("--show-evidence", action="store_true")
+    parser.add_argument(
+        "--no-sources",
+        action="store_true",
+        help="hide the source list under each answer (Alt+S toggles it live)",
+    )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--quiet", action="store_true", help="hide progress lines")
     parser.add_argument("--no-fire", action="store_true", help="keep the status line flat")
@@ -341,6 +366,7 @@ def main() -> None:
         help="use model-generated query terms for evidence retrieval",
     )
     args = parser.parse_args()
+    args.show_sources = not args.no_sources
 
     progress.set_enabled(not args.quiet)
     progress.set_fire(not args.no_fire)
