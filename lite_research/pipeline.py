@@ -32,6 +32,22 @@ _ANAPHORA = re.compile(
 _FOLLOW_OPENER = re.compile(
     r"^\s*(?:and|also|then|what about|how about|what of)\b", re.IGNORECASE
 )
+
+# Follow-up glue that carries no retrieval signal; stripping it keeps the
+# coverage check from penalising natural phrasing.
+_CONTEXT_GLUE = {"about", "and", "also", "then", "same", "above", "what", "how"}
+
+
+def _followup_coverage(question: str, evidence: str) -> float:
+    """Coverage of the follow-up's content words, ignoring glue."""
+    words = [w for w in tokenize(question) if w not in _CONTEXT_GLUE]
+    if not words:
+        return 1.0
+    found = set(tokenize(evidence))
+    total = sum(len(w) for w in words)
+    hit = sum(len(w) for w in words if w in found)
+    return hit / total
+
 _CITATION = re.compile(r"\[(\d+)\]")
 _DANGLING = re.compile(r"\s*\[(?:\d+)?$")
 
@@ -60,6 +76,7 @@ class Answer:
     reason: str = ""  # "no_results" | "no_evidence" | "model_refused"
     queries: list[str] = field(default_factory=list)
     rag_terms: list[str] = field(default_factory=list)
+    reused: bool = False
 
 
 def _strip_sentinel(text: str) -> str:
@@ -124,6 +141,9 @@ class Researcher:
         self.thread_on = False
         self.thread_tokens = 0
         self._thread_warned = 0
+        # Full documents from the last search, re-searched for a follow-up
+        # before deciding to go out to the web again.
+        self.last_docs: list = []
 
     def warmup(self) -> None:
         self.llm.warmup(self.max_answer_tokens)
@@ -228,25 +248,10 @@ class Researcher:
             return f"{topic} {question}"
         return self.llm.condense_query(self._thread_context(), question)
 
-    def _ask(self, question: str, use_search: bool = True) -> Answer:
-        # The fire is only for model runs; search/fetch/compress use a spinner.
-        progress.set_fire_allowed(False)
-        timings: dict[str, float] = {}
-        rag_terms: list[str] = []
-
-        if not use_search:
-            t = time.perf_counter()
-            text = self.llm.answer(
-                question,
-                system=FREEFORM_PROMPT,
-                max_new_tokens=self.max_answer_tokens,
-                stream=True,
-            )
-            timings["generate"] = time.perf_counter() - t
-            return Answer(text, [], False, timings)
-
-        # A chatty question is rephrased before searching; a plain one is only
-        # rephrased if the first attempt turns out weak.
+    def _collect_evidence(
+        self, question: str, new_topic: bool, timings: dict
+    ) -> tuple[Pack | None, list, list[str], list[str]]:
+        """Search, fetch and compress. Returns (pack, results, queries, rag_terms)."""
         queries: list[str] = []
         wrote_queries = False
         if self.rephrase == "always" or (
@@ -255,7 +260,6 @@ class Researcher:
             queries = self._write_queries(question, timings)
             wrote_queries = True
 
-        new_topic = self.thread_on and self._looks_like_new_topic(question)
         query = question
         if self.thread_on and not new_topic and self.thread:
             query = self._condense_query(question)
@@ -265,21 +269,23 @@ class Researcher:
 
         pack: Pack | None = None
         docs: list = []
+        rag_terms: list[str] = []
         if results:
             progress.status(f"Found {len(results)} results")
             t = time.perf_counter()
             docs = self.fetcher.fetch_all(results)
             timings["fetch"] = time.perf_counter() - t
+            if docs:
+                self.last_docs = docs
 
             t = time.perf_counter()
             if self.rag:
                 rag_terms = self.llm.generate_query_terms(question)
-                terms = rag_terms
                 pack = compress(
                     question,
                     docs,
                     max_tokens=self.max_evidence_tokens,
-                    query_terms=terms,
+                    query_terms=rag_terms,
                 )
             else:
                 pack = compress(question, docs, max_tokens=self.max_evidence_tokens)
@@ -295,9 +301,11 @@ class Researcher:
         if extend:
             t = time.perf_counter()
             groups = []
-            for query in queries[: self.max_extra_queries]:
-                progress.status(f"Searching: {query}")
-                groups.append(search(query, max_results=3, backends=EXTRA_BACKENDS))
+            for group_query in queries[: self.max_extra_queries]:
+                progress.status(f"Searching: {group_query}")
+                groups.append(
+                    search(group_query, max_results=3, backends=EXTRA_BACKENDS)
+                )
             timings["search"] = timings.get("search", 0.0) + time.perf_counter() - t
 
             extra = sum(len(group) for group in groups)
@@ -319,6 +327,7 @@ class Researcher:
                 t = time.perf_counter()
                 if self.rag:
                     terms = self.llm.generate_query_terms(question)
+                    rag_terms = terms
                     better = compress(
                         question,
                         docs + extra_docs,
@@ -344,23 +353,73 @@ class Researcher:
             if merged:
                 results = merged
 
+        return pack, results, queries, rag_terms
+
+    def _ask(self, question: str, use_search: bool = True) -> Answer:
+        # The fire is only for model runs; search/fetch/compress use a spinner.
+        progress.set_fire_allowed(False)
+        timings: dict[str, float] = {}
+        rag_terms: list[str] = []
+
+        if not use_search:
+            t = time.perf_counter()
+            text = self.llm.answer(
+                question,
+                system=FREEFORM_PROMPT,
+                max_new_tokens=self.max_answer_tokens,
+                stream=True,
+            )
+            timings["generate"] = time.perf_counter() - t
+            return Answer(text, [], False, timings)
+
+        new_topic = self.thread_on and self._looks_like_new_topic(question)
+        reused = False
+        reuse_pack: Pack | None = None
+        if self.thread_on and not new_topic and self.last_docs:
+            # RAG over the sources we already have, before going back to the web.
+            t = time.perf_counter()
+            trial = compress(question, self.last_docs, max_tokens=self.max_evidence_tokens)
+            timings["reuse_check"] = time.perf_counter() - t
+            if trial and _followup_coverage(question, trial.text) >= 0.6:
+                reuse_pack = trial
+
+        if reuse_pack is not None:
+            pack = reuse_pack
+            results = []
+            queries = []
+            rag_terms = []
+            reused = True
+            progress.status("Reusing the sources from the previous answer")
+        else:
+            pack, results, queries, rag_terms = self._collect_evidence(
+                question, new_topic, timings
+            )
+
         if not pack:
             reason = "no_results" if not results else "no_evidence"
             return Answer(
                 REFUSAL, [], True, timings, reason=reason, queries=queries,
-                rag_terms=rag_terms,
+                rag_terms=rag_terms, reused=reused,
             )
 
         t = time.perf_counter()
         parts = split_questions(question)
-        user_content = f"EVIDENCE\n{pack.text}\n\nQUESTION: {question}"
-        if self.thread_on and not new_topic and self.thread:
-            # Context only resolves what the follow-up refers to; it is never a
-            # source of facts, so the model must still answer from EVIDENCE.
-            user_content = (
-                "CONVERSATION (reference only, never evidence):\n"
-                f"{self._thread_context()}\n\n{user_content}"
+        # Resolve anaphoric follow-ups ("its", "that", "what about...") into a
+        # standalone question. Feeding the conversation into the answer prompt
+        # confuses this small model into refusing, so resolve it first instead.
+        answer_question = question
+        if (
+            self.thread_on
+            and not new_topic
+            and self.thread
+            and (_ANAPHORA.search(question) or _FOLLOW_OPENER.search(question))
+        ):
+            t_resolve = time.perf_counter()
+            answer_question = self.llm.resolve_question(
+                self._thread_context(), question
             )
+            timings["resolve"] = time.perf_counter() - t_resolve
+        user_content = f"EVIDENCE\n{pack.text}\n\nQUESTION: {answer_question}"
         if parts:
             listed = "\n".join(f"{i}) {part}" for i, part in enumerate(parts, 1))
             user_content = (
@@ -387,11 +446,12 @@ class Researcher:
                 reason="model_refused",
                 queries=queries,
                 rag_terms=rag_terms,
+                reused=reused,
             )
 
         return Answer(
             text, pack.sources, False, timings, pack.text, queries=queries,
-            rag_terms=rag_terms,
+            rag_terms=rag_terms, reused=reused,
         )
 
     def _write_queries(self, question: str, timings: dict[str, float]) -> list[str]:

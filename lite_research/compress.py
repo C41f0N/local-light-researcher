@@ -133,7 +133,10 @@ def _is_junk(sentence: str) -> bool:
     if " " not in sentence.strip():
         return True
     digits = sum(ch.isdigit() for ch in sentence)
-    if len(sentence) < 200 and digits / max(len(sentence), 1) > 0.12:
+    # Only reject short, digit-heavy fragments (citation lines, counters).
+    # A normal sentence with a date, price or population must survive: at the
+    # old 0.12 threshold "born on 5 October 1952" was thrown away as junk.
+    if len(sentence) < 100 and digits / max(len(sentence), 1) > 0.28:
         return True
     return False
 

@@ -102,10 +102,17 @@ Follow-ups are explicit. Ask a question normally, then press `Alt+F` to turn
 context on; the last answer becomes the first turn of the thread, and every
 question after that carries the conversation until `Alt+N` clears it.
 
-While context is on, a follow-up's search query is condensed from the thread's
-topic (e.g. `gpu prices` + `what about the 4090?` → `gpu prices what about the
-4090`). The answer prompt gets a labelled `CONVERSATION` block that is used
-only to resolve what the question refers to; it is never treated as evidence.
+While context is on, a follow-up is first retrieved from the pages of the
+previous answer: the compressor re-scores those documents against the new
+question, and if the resulting evidence covers it the answer is produced
+without searching the web again. Only when those sources fall short is the
+search query condensed from the thread's topic (e.g. `gpu prices` +
+`what about the 4090?` → `gpu prices what about the 4090`) and a fresh search
+run. Anaphoric follow-ups ("its", "that", "what about...") are rewritten into
+a standalone question (e.g. `what is its population?` → `What is the
+population of Paris?`) before the answer step, so the answer prompt stays a
+plain evidence-and-question pair. Feeding the raw conversation into this small
+model made it refuse; resolving the question first avoids that.
 A question that clearly leaves the topic skips the condensed query and the
 context block, so old threads cannot pollute a new subject.
 

@@ -10,8 +10,6 @@ from . import progress
 SYSTEM_PROMPT = (
     "Answer using ONLY the evidence. Cite sources as [1], [2], etc.\n"
     "Write 1-2 sentences. Do not explain your reasoning or restate the question.\n"
-    "Use CONVERSATION only to resolve what the question refers to; never cite "
-    "it as evidence.\n"
     "If nothing in the evidence answers it, reply exactly: NOT IN SOURCES"
 )
 
@@ -35,6 +33,11 @@ QUERY_TERMS_PROMPT = (
 CONDENSE_PROMPT = (
     "Rewrite the follow-up as a standalone web search query using the "
     "conversation. Output only the query, no explanation."
+)
+
+RESOLVE_PROMPT = (
+    "Rewrite the follow-up as a complete standalone question using the "
+    "conversation. Output only the question, no explanation."
 )
 
 _STOP_WORDS = set(
@@ -317,6 +320,19 @@ class LocalLLM:
         )
         first = raw.strip().splitlines()[0] if raw.strip() else ""
         return first.strip() or question
+
+    def resolve_question(self, conversation: str, question: str) -> str:
+        """Rewrite an anaphoric follow-up as a standalone question."""
+        raw = self.answer(
+            f"CONVERSATION:\n{conversation}\n\nFOLLOW-UP: {question}",
+            system=RESOLVE_PROMPT,
+            max_new_tokens=32,
+            label="Resolving the follow-up",
+            fit=False,
+            stream=False,
+        )
+        first = raw.strip().splitlines()[0] if raw.strip() else ""
+        return first.strip().rstrip("?") + "?" if first.strip() else question
 
     def warmup(self, max_new_tokens: int = 64) -> None:
         """Compile the warmup shape once, up front."""

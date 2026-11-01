@@ -131,6 +131,7 @@ def run(model: str, out_dir: Path, limit: int | None, args: argparse.Namespace) 
                     "timings": {k: round(v, 1) for k, v in answer.timings.items()},
                     "queries": answer.queries,
                     "rag_terms": answer.rag_terms,
+                    "reused": answer.reused,
                     "coverage": round(coverage(question, answer.evidence), 2)
                     if answer.evidence
                     else None,
