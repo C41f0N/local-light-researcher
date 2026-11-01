@@ -24,6 +24,17 @@ QUERY_PROMPT = (
     "Reply with the queries only."
 )
 
+QUERY_TERMS_PROMPT = (
+    "Extract 3 to 5 keywords from the question that would appear verbatim in a "
+    "factual answer. Output only the keywords, space-separated, no explanation.\n"
+    "Example: 'who is the CEO of Microsoft' -> 'CEO Microsoft Satya Nadella'"
+)
+
+_STOP_WORDS = set(
+    "a an and are as at be by for from in into is it of on or the to was were "
+    "what who when where why how which".split()
+)
+
 # OpenVINO's CPU plugin compiles a kernel for each prompt shape, so the first
 # question of a given length costs ~30 s and repeats cost ~2 s. We keep prompts
 # under one budget and accept that cost; masking/padding did not avoid it.
@@ -271,6 +282,27 @@ class LocalLLM:
             label="Writing better searches",
             fit=False,
         )
+
+    def generate_query_terms(self, question: str, max_new_tokens: int = 20) -> list[str]:
+        """Generate 3-5 retrieval keywords from the question (RAG path).
+
+        These are fed to BM25 instead of the raw question tokens, so the
+        retrieval step benefits from the model's understanding of what words
+        actually appear in a factual answer.
+        """
+        terms_text = self.answer(
+            f"QUESTION: {question}",
+            system=QUERY_TERMS_PROMPT,
+            max_new_tokens=max_new_tokens,
+            label="Extracting search terms",
+            fit=False,
+            stream=False,
+        )
+        # Pull out the first line, split on whitespace, drop junk.
+        first = terms_text.strip().splitlines()[0] if terms_text.strip() else ""
+        terms = [t.strip(".,;:!?\"'()[]") for t in first.split()]
+        terms = [t for t in terms if len(t) > 1 and t.lower() not in _STOP_WORDS]
+        return terms[:6]
 
     def warmup(self, max_new_tokens: int = 64) -> None:
         """Compile the warmup shape once, up front."""

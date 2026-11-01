@@ -90,6 +90,7 @@ def run(model: str, out_dir: Path, limit: int | None, args: argparse.Namespace) 
         max_evidence_tokens=args.evidence_tokens,
         max_answer_tokens=args.max_new_tokens,
         rephrase=args.rephrase,
+        rag=args.rag,
     )
     rows: list[dict] = []
 
@@ -129,6 +130,7 @@ def run(model: str, out_dir: Path, limit: int | None, args: argparse.Namespace) 
                     "elapsed_s": round(elapsed, 1),
                     "timings": {k: round(v, 1) for k, v in answer.timings.items()},
                     "queries": answer.queries,
+                    "rag_terms": answer.rag_terms,
                     "coverage": round(coverage(question, answer.evidence), 2)
                     if answer.evidence
                     else None,
@@ -189,6 +191,7 @@ def main() -> None:
     parser.add_argument("--evidence-tokens", type=int, default=700)
     parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--rephrase", choices=("auto", "always", "off"), default="auto")
+    parser.add_argument("--rag", action="store_true", help="use model-generated query terms")
     args = parser.parse_args()
     run(args.model, args.out, args.limit, args)
 

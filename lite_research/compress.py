@@ -197,8 +197,14 @@ def compress(
     max_tokens: int = 900,
     max_per_doc: int = 3,
     max_sentences_per_doc: int = 800,
+    query_terms: list[str] | None = None,
 ) -> Pack | None:
-    query = _expand(tokenize(question))
+    if query_terms:
+        # RAG path: model-generated retrieval terms, normalised the same way as
+        # document text (lowercase, stop words removed) so BM25 can match them.
+        query = _expand(tokenize(" ".join(query_terms)))
+    else:
+        query = _expand(tokenize(question))
     if not query or not docs:
         return None
 

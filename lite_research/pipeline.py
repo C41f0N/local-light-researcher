@@ -48,6 +48,7 @@ class Answer:
     evidence: str = ""
     reason: str = ""  # "no_results" | "no_evidence" | "model_refused"
     queries: list[str] = field(default_factory=list)
+    rag_terms: list[str] = field(default_factory=list)
 
 
 def _strip_sentinel(text: str) -> str:
@@ -93,11 +94,13 @@ class Researcher:
         max_evidence_tokens: int = 700,
         max_answer_tokens: int = 64,
         rephrase: str = "auto",
+        rag: bool = False,
     ) -> None:
         self.max_sources = max_sources
         self.max_evidence_tokens = max_evidence_tokens
         self.max_answer_tokens = max_answer_tokens
         self.rephrase = rephrase
+        self.rag = rag
         self.max_extra_queries = 2
         self.max_extra_pages = 3
         self.llm = LocalLLM(model_dir, device)
@@ -127,6 +130,7 @@ class Researcher:
         # The fire is only for model runs; search/fetch/compress use a spinner.
         progress.set_fire_allowed(False)
         timings: dict[str, float] = {}
+        rag_terms: list[str] = []
 
         if not use_search:
             t = time.perf_counter()
@@ -162,7 +166,17 @@ class Researcher:
             timings["fetch"] = time.perf_counter() - t
 
             t = time.perf_counter()
-            pack = compress(question, docs, max_tokens=self.max_evidence_tokens)
+            if self.rag:
+                rag_terms = self.llm.generate_query_terms(question)
+                terms = rag_terms
+                pack = compress(
+                    question,
+                    docs,
+                    max_tokens=self.max_evidence_tokens,
+                    query_terms=terms,
+                )
+            else:
+                pack = compress(question, docs, max_tokens=self.max_evidence_tokens)
             timings["compress"] = time.perf_counter() - t
 
         extend = bool(queries)
@@ -197,9 +211,18 @@ class Researcher:
                 timings["fetch"] = timings.get("fetch", 0.0) + time.perf_counter() - t
 
                 t = time.perf_counter()
-                better = compress(
-                    question, docs + extra_docs, max_tokens=self.max_evidence_tokens
-                )
+                if self.rag:
+                    terms = self.llm.generate_query_terms(question)
+                    better = compress(
+                        question,
+                        docs + extra_docs,
+                        max_tokens=self.max_evidence_tokens,
+                        query_terms=terms,
+                    )
+                else:
+                    better = compress(
+                        question, docs + extra_docs, max_tokens=self.max_evidence_tokens
+                    )
                 timings["compress"] = (
                     timings.get("compress", 0.0) + time.perf_counter() - t
                 )
@@ -217,7 +240,10 @@ class Researcher:
 
         if not pack:
             reason = "no_results" if not results else "no_evidence"
-            return Answer(REFUSAL, [], True, timings, reason=reason, queries=queries)
+            return Answer(
+                REFUSAL, [], True, timings, reason=reason, queries=queries,
+                rag_terms=rag_terms,
+            )
 
         t = time.perf_counter()
         parts = split_questions(question)
@@ -247,9 +273,13 @@ class Researcher:
                 pack.text,
                 reason="model_refused",
                 queries=queries,
+                rag_terms=rag_terms,
             )
 
-        return Answer(text, pack.sources, False, timings, pack.text, queries=queries)
+        return Answer(
+            text, pack.sources, False, timings, pack.text, queries=queries,
+            rag_terms=rag_terms,
+        )
 
     def _write_queries(self, question: str, timings: dict[str, float]) -> list[str]:
         """One model call, at most once per question."""

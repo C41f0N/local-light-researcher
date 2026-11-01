@@ -66,7 +66,7 @@ def print_answer(
 def summary_line(answer: Answer) -> str:
     if not answer.timings:
         return ""
-    return f"answered in {sum(answer.timings.values()):.1f}s"
+    return f"answered in {sum(v for v in answer.timings.values() if isinstance(v, (int, float))):.1f}s"
 
 
 def ask(researcher: Researcher, question: str, args: argparse.Namespace) -> Answer:
@@ -241,6 +241,11 @@ def main() -> None:
         default="auto",
         help="model-written search queries: only when needed, always, or never",
     )
+    parser.add_argument(
+        "--rag",
+        action="store_true",
+        help="use model-generated query terms for evidence retrieval",
+    )
     args = parser.parse_args()
 
     progress.set_enabled(not args.quiet)
@@ -259,6 +264,7 @@ def main() -> None:
             max_evidence_tokens=args.evidence_tokens,
             max_answer_tokens=args.max_new_tokens,
             rephrase=args.rephrase,
+            rag=args.rag,
         )
         if not question:
             if not args.no_warmup:
