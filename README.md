@@ -125,32 +125,28 @@ cite as `[1]`, and otherwise output `NOT IN SOURCES`.
 
 ### Progress output
 
-On a terminal the status is a seven-row block on stderr: a small bonfire on
-the left and the current stage on the right. The fire starts as a few embers,
-grows while the model loads, and burns fully once the model is warm;
-after that it is the spinner for search, reading and generation, so the same
-animation covers the whole session. It is hidden while the REPL waits at the
-prompt.
+On a terminal the status is a two-pane `rich` view on stderr: the stage line
+and the streamed answer on the left, a small bonfire on the right. Keeping
+them in separate columns means the animation and the text never overwrite
+each other. The fire starts as a few embers, grows while the model loads, and
+burns fully once the model is warm. It is only shown while the model is
+actually running; search, reading and compression use a plain spinner. The
+view is hidden while the REPL waits at the prompt.
 
 ```
-    ::
-   .::   Waking up the model
-  :---.
- :-==-.   6.4s
- -=+==:
-.=++**=
-:=#*%#=.
+The capital of France is Paris.       ░▄▄▄▄░
+It is the largest city in France.     ░▄▄▄▄░
+                                      ░▄▄▄▄░
 ```
 
-The fire is eight columns wide and seven terminal rows tall (two pixel rows
-per cell), with the bottom row as fuel. The simulation is Lode Vandevenne's
-classic fire; a tapering cone is applied once when rendering, so the flame
-narrows to a tip instead of filling a rectangle. Each cell is a `▄` with the
-upper pixel as background and the lower as foreground, which fills the cell
-and keeps the pixels square. `NO_COLOR` falls back to a monochrome ramp, and
-the animation costs ~0.2% of one core at 15 fps. `--demo-fire` plays the
-ignition without loading the model; `--no-fire` keeps the old one-line
-spinner.
+The fire is ten columns wide and four terminal rows tall (two pixel rows per
+cell). Its base is a small hill of permanent fuel that starts black like coal
+and ignites as heat rises; heat diffuses upward so the flame builds instead of
+scrolling, dim pixels render as near-black smoke, and the hottest core is
+bright yellow. Each cell is a `▄` with the upper pixel as background and the
+lower as foreground. `NO_COLOR` falls back to a monochrome ramp, and the
+animation costs ~0.2% of one core at 15 fps. `--demo-fire` plays the ignition
+without loading the model; `--no-fire` keeps the old one-line spinner.
 
 The block clears itself and leaves the answer, followed by one quiet line:
 

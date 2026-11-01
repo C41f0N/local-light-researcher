@@ -3,3 +3,4 @@ trafilatura>=2.0
 ddgs>=9.0
 openvino-genai>=2026.4
 huggingface-hub>=0.30
+rich>=13

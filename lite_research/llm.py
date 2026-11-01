@@ -101,9 +101,7 @@ class _TokenTicker(ov_genai.StreamerBase):
         if text:
             self._chunks.append(text)
             if self.stream:
-                sys.stderr.write(text)
-                sys.stderr.flush()
-                progress.note_stream(text)
+                progress.append_answer(text)
 
         if not self.stream and self.tokens >= self._next_report:
             self._next_report = self.tokens + 8
@@ -111,10 +109,6 @@ class _TokenTicker(ov_genai.StreamerBase):
         return ov_genai.StreamingStatus.RUNNING
 
     def end(self) -> None:
-        if self.stream:
-            sys.stderr.write("\n")
-            sys.stderr.flush()
-            progress.note_stream("\n")
         if self._streaming:
             progress.stop_streaming()
             self._streaming = False
@@ -222,15 +216,15 @@ class LocalLLM:
         fit: bool = True,
         stream: bool = False,
     ) -> str:
-        stream = stream and progress.is_enabled()
+        stream = stream and progress.is_view()
         # The fire belongs to model runs, not search/fetch stages.
         progress.set_fire_allowed(True)
         progress.burn()
         body = self._fit(system, user_content) if fit else user_content
         prompt = self._pad_to_bucket(system, body)
 
-        # Render the fire block (at full heat) before streaming starts, so
-        # freeze() has a block to hold and tokens print underneath it.
+        # Render the stage line (and fire, if it is the model's turn) before
+        # streaming starts, so the left pane has something to append to.
         progress.status(f"{label}…")
 
         config = ov_genai.GenerationConfig()
