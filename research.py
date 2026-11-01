@@ -10,8 +10,17 @@ from lite_research import browse, progress
 from lite_research.pipeline import Answer, Researcher
 
 HELP = """\
+keys:
+  Alt+F         follow-up mode on/off (keeps the conversation context)
+  Alt+N         clear the context and leave follow-up mode
+  Alt+S         list the sources for the current answer
+  Alt+H         this help
+  Alt+Q         quit
+
 commands:
   1, 2, ...     read that source (scrolls in a pager, q to return)
+  follow        same as Alt+F
+  new           same as Alt+N
   sources, s    list the sources for the current answer
   url N         print a source URL
   open N        open a source in the default browser
@@ -116,16 +125,81 @@ def _show_history(researcher: Researcher) -> None:
     print("  'pick N' to browse that answer's sources.")
 
 
+def _make_session(researcher: Researcher, state: dict) -> object | None:
+    """A prompt_toolkit session with the pinned footer and Alt shortcuts."""
+    if not sys.stdin.isatty():
+        return None
+    try:
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.application import run_in_terminal
+        from prompt_toolkit.formatted_text import FormattedText
+        from prompt_toolkit.key_binding import KeyBindings
+    except ImportError:
+        return None
+
+    key_bindings = KeyBindings()
+
+    async def _say(message: str) -> None:
+        await run_in_terminal(lambda: print(message, flush=True))
+
+    @key_bindings.add("escape", "f")
+    async def _follow(event) -> None:  # noqa: ANN001
+        on = researcher.follow()
+        await _say(f"context: {'on' if on else 'off'}")
+
+    @key_bindings.add("escape", "n")
+    async def _new(event) -> None:  # noqa: ANN001
+        researcher.new_thread()
+        await _say("context cleared")
+
+    @key_bindings.add("escape", "s")
+    async def _sources(event) -> None:  # noqa: ANN001
+        answer = state.get("answer")
+        if answer is None:
+            await _say("ask something first.")
+        elif not answer.sources:
+            await _say("this answer has no sources.")
+        else:
+            await run_in_terminal(lambda: print_sources(answer))
+
+    @key_bindings.add("escape", "h")
+    async def _help(event) -> None:  # noqa: ANN001
+        await run_in_terminal(lambda: print(HELP, end=""))
+
+    @key_bindings.add("escape", "q")
+    async def _quit(event) -> None:  # noqa: ANN001
+        event.app.exit(exception=EOFError)
+
+    def footer() -> object:
+        return FormattedText(
+            [
+                ("class:bottom-toolbar", f" context: {researcher.topic_label()}   "),
+                (
+                    "class:bottom-toolbar",
+                    "\u2325f follow  \u2325n new  \u2325s sources  \u2325h help  \u2325q quit",
+                ),
+            ]
+        )
+
+    return PromptSession(key_bindings=key_bindings, bottom_toolbar=footer)
+
+
 def repl(researcher: Researcher, args: argparse.Namespace) -> None:
     progress.clear()
     print("Local web research. Ask a question, or type 'help' for commands.")
     current: Answer | None = None
     current_question = ""
+    state: dict = {"answer": None}
+    session = _make_session(researcher, state)
 
     while True:
         try:
             progress.clear()
-            line = input("\n> ").strip()
+            state["answer"] = current
+            if session is not None:
+                line = session.prompt("\n> ").strip()
+            else:
+                line = input("\n> ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
@@ -138,6 +212,14 @@ def repl(researcher: Researcher, args: argparse.Namespace) -> None:
             break
         if command in {"help", "?"}:
             print(HELP, end="")
+            continue
+        if command in {"follow", "f"}:
+            on = researcher.follow()
+            print(f"context: {'on' if on else 'off'}")
+            continue
+        if command in {"new", "reset"}:
+            researcher.new_thread()
+            print("context cleared")
             continue
         if command == "evidence":
             args.show_evidence = not args.show_evidence

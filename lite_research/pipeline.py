@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import re
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass, field
 
 from . import progress
-from .compress import Pack, Source, compress
+from .compress import Pack, Source, compress, tokenize
 from .fetch import Fetcher
 from .llm import FREEFORM_PROMPT, LocalLLM
 from .refine import (
@@ -21,6 +22,16 @@ from .refine import (
 from .search import search
 
 REFUSAL = "I couldn't find a reliable answer in the sources."
+
+# Follow-up signals: anaphora or an opener that continues the previous turn.
+_ANAPHORA = re.compile(
+    r"\b(?:that|this|it|its|they|them|their|those|these|he|she|him|her|his|"
+    r"same|above|former|latter)\b",
+    re.IGNORECASE,
+)
+_FOLLOW_OPENER = re.compile(
+    r"^\s*(?:and|also|then|what about|how about|what of)\b", re.IGNORECASE
+)
 _CITATION = re.compile(r"\[(\d+)\]")
 _DANGLING = re.compile(r"\s*\[(?:\d+)?$")
 
@@ -107,6 +118,12 @@ class Researcher:
         self.fetcher = Fetcher()
         # Newest first; keeps earlier pulls browsable without hoarding pages.
         self.history: deque[tuple[str, Answer]] = deque(maxlen=5)
+        # Explicit conversation thread for follow-up questions. Off by default;
+        # Alt+F turns it on and Alt+N clears it.
+        self.thread: list[tuple[str, str]] = []
+        self.thread_on = False
+        self.thread_tokens = 0
+        self._thread_warned = 0
 
     def warmup(self) -> None:
         self.llm.warmup(self.max_answer_tokens)
@@ -124,7 +141,92 @@ class Researcher:
     def ask(self, question: str, use_search: bool = True) -> Answer:
         answer = self._ask(question, use_search)
         self.history.appendleft((question, answer))
+        if self.thread_on and not answer.refused:
+            self._remember(question, answer.text)
+            if (
+                self.thread_tokens >= 400
+                and self.thread_tokens >= self._thread_warned + 100
+            ):
+                self._thread_warned = self.thread_tokens
+                print(
+                    f"  context is ~{self.thread_tokens} tokens "
+                    f"(~{self.thread_tokens // 24}s extra per question); "
+                    "Alt+N to clear it",
+                    file=sys.stderr,
+                    flush=True,
+                )
         return answer
+
+    # -- conversation thread -------------------------------------------------
+    def follow(self) -> bool:
+        """Toggle follow-up mode; returns the new state.
+
+        Turning it on adopts the last answer as the first turn, so the very
+        first follow-up already has context (the user asks a standalone
+        question, then presses Alt+F).
+        """
+        self.thread_on = not self.thread_on
+        if self.thread_on and not self.thread and self.history:
+            question, answer = self.history[0]
+            if not answer.refused:
+                self._remember(question, answer.text)
+        return self.thread_on
+
+    def new_thread(self) -> None:
+        """Forget the conversation and leave follow-up mode."""
+        self.thread.clear()
+        self.thread_on = False
+        self.thread_tokens = 0
+        self._thread_warned = 0
+
+    def _remember(self, question: str, answer: str) -> None:
+        self.thread.append((question, answer))
+        self.thread_tokens = self.llm._count(self._thread_context())
+
+    def _thread_context(self) -> str:
+        lines = []
+        for q, a in self.thread:
+            lines.append(f"Q: {q}")
+            lines.append(f"A: {a}")
+        return "\n".join(lines)
+
+    def _thread_topic(self) -> str:
+        """A few content words from the thread's first question."""
+        if not self.thread:
+            return ""
+        words = tokenize(self.thread[0][0])
+        return " ".join(words[:4])
+
+    def topic_label(self) -> str:
+        """Footer label: topic, turns, token estimate, warning."""
+        if not self.thread_on:
+            return "off"
+        if not self.thread:
+            return "on · waiting for the first answer"
+        topic = self._thread_topic() or "thread"
+        turns = len(self.thread)
+        noun = "turn" if turns == 1 else "turns"
+        label = f"{topic} · {turns} {noun} · ~{self.thread_tokens} tokens"
+        if self.thread_tokens >= 400:
+            label += " ⚠"
+        return label
+
+    def _looks_like_new_topic(self, question: str) -> bool:
+        """True when a question clearly leaves the current thread's subject."""
+        if not self.thread:
+            return False
+        if _ANAPHORA.search(question) or _FOLLOW_OPENER.search(question):
+            return False
+        thread_words = set(tokenize(" ".join(q for q, _ in self.thread)))
+        q_words = set(tokenize(question))
+        return bool(q_words) and not (q_words & thread_words)
+
+    def _condense_query(self, question: str) -> str:
+        """Turn a follow-up into a standalone search query."""
+        topic = self._thread_topic()
+        if topic:
+            return f"{topic} {question}"
+        return self.llm.condense_query(self._thread_context(), question)
 
     def _ask(self, question: str, use_search: bool = True) -> Answer:
         # The fire is only for model runs; search/fetch/compress use a spinner.
@@ -153,8 +255,12 @@ class Researcher:
             queries = self._write_queries(question, timings)
             wrote_queries = True
 
+        new_topic = self.thread_on and self._looks_like_new_topic(question)
+        query = question
+        if self.thread_on and not new_topic and self.thread:
+            query = self._condense_query(question)
         t = time.perf_counter()
-        results = search(question, max_results=self.max_sources)
+        results = search(query, max_results=self.max_sources)
         timings["search"] = time.perf_counter() - t
 
         pack: Pack | None = None
@@ -248,6 +354,13 @@ class Researcher:
         t = time.perf_counter()
         parts = split_questions(question)
         user_content = f"EVIDENCE\n{pack.text}\n\nQUESTION: {question}"
+        if self.thread_on and not new_topic and self.thread:
+            # Context only resolves what the follow-up refers to; it is never a
+            # source of facts, so the model must still answer from EVIDENCE.
+            user_content = (
+                "CONVERSATION (reference only, never evidence):\n"
+                f"{self._thread_context()}\n\n{user_content}"
+            )
         if parts:
             listed = "\n".join(f"{i}) {part}" for i, part in enumerate(parts, 1))
             user_content = (

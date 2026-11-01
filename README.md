@@ -96,6 +96,33 @@ The first refined question in a session pays a one-time kernel compile for the
 query prompt (~20 s); after that the call is ~1–2 s. A simple question never
 pays it at all.
 
+### Follow-up questions
+
+Follow-ups are explicit. Ask a question normally, then press `Alt+F` to turn
+context on; the last answer becomes the first turn of the thread, and every
+question after that carries the conversation until `Alt+N` clears it.
+
+While context is on, a follow-up's search query is condensed from the thread's
+topic (e.g. `gpu prices` + `what about the 4090?` → `gpu prices what about the
+4090`). The answer prompt gets a labelled `CONVERSATION` block that is used
+only to resolve what the question refers to; it is never treated as evidence.
+A question that clearly leaves the topic skips the condensed query and the
+context block, so old threads cannot pollute a new subject.
+
+The footer shows `context: <topic> · N turns · ~T tokens` and the token count
+is a rough prefill cost. At ~400 tokens it warns (`⚠`) and repeats the warning
+every ~100 tokens; clear with `Alt+N`. Nothing is truncated automatically.
+
+| Key | Action |
+| --- | --- |
+| `Alt+F` | follow-up mode on/off |
+| `Alt+N` | clear the thread and leave follow-up mode |
+| `Alt+S` | sources for the current answer |
+| `Alt+H` | help |
+| `Alt+Q` | quit |
+
+`follow` and `new` work as typed commands too.
+
 ## How it works
 
 ```

@@ -10,6 +10,8 @@ from . import progress
 SYSTEM_PROMPT = (
     "Answer using ONLY the evidence. Cite sources as [1], [2], etc.\n"
     "Write 1-2 sentences. Do not explain your reasoning or restate the question.\n"
+    "Use CONVERSATION only to resolve what the question refers to; never cite "
+    "it as evidence.\n"
     "If nothing in the evidence answers it, reply exactly: NOT IN SOURCES"
 )
 
@@ -28,6 +30,11 @@ QUERY_TERMS_PROMPT = (
     "Extract 3 to 5 keywords from the question that would appear verbatim in a "
     "factual answer. Output only the keywords, space-separated, no explanation.\n"
     "Example: 'who is the CEO of Microsoft' -> 'CEO Microsoft Satya Nadella'"
+)
+
+CONDENSE_PROMPT = (
+    "Rewrite the follow-up as a standalone web search query using the "
+    "conversation. Output only the query, no explanation."
 )
 
 _STOP_WORDS = set(
@@ -297,6 +304,19 @@ class LocalLLM:
         terms = [t.strip(".,;:!?\"'()[]") for t in first.split()]
         terms = [t for t in terms if len(t) > 1 and t.lower() not in _STOP_WORDS]
         return terms[:6]
+
+    def condense_query(self, conversation: str, question: str) -> str:
+        """Rewrite a follow-up into a standalone search query (model fallback)."""
+        raw = self.answer(
+            f"CONVERSATION:\n{conversation}\n\nFOLLOW-UP: {question}",
+            system=CONDENSE_PROMPT,
+            max_new_tokens=24,
+            label="Resolving the follow-up",
+            fit=False,
+            stream=False,
+        )
+        first = raw.strip().splitlines()[0] if raw.strip() else ""
+        return first.strip() or question
 
     def warmup(self, max_new_tokens: int = 64) -> None:
         """Compile the warmup shape once, up front."""
