@@ -7,13 +7,19 @@ A small rightward wind makes it lean. The palette is a hand-picked orange/red
 ramp in xterm-256 colours; heat scales how much fuel is available, which is
 what makes the fire grow from embers to a full burn.
 
+On top of that the flame is given a bonfire silhouette: a cone that is full
+width at the fuel and narrows to a tip, with a little sway and per-column
+jitter so it does not read as a clean geometric shape. The cone is applied
+once when rendering, not inside the simulation -- multiplying it into every
+row would compound over fourteen rows and starve the flame tip of heat.
+
 One terminal cell shows two pixel rows: the background colour paints the upper
-half and the foreground colour paints the glyph. The glyph is ``_``, the only
-pure-ASCII character that sits at the bottom of a cell, so the cell reads as a
-block of the upper pixel with a thin lower-pixel ember line.
+half and the foreground colour paints the glyph. The glyph is ``▄`` (lower half
+block), so the two pixels together fill the cell and the flame is continuous.
 """
 from __future__ import annotations
 
+import math
 import os
 import random
 import sys
@@ -23,21 +29,49 @@ import time
 # the ramp should read as hot amber, not a blown-out highlight.
 PALETTE = (16, 52, 88, 124, 160, 196, 202, 208, 214)
 
-GLYPH = "_"
+GLYPH = "▄"
 _SOLID = " .:-=+*#%@"
 
 # A cell paints the upper pixel across its whole area, so a low gamma makes the
-# whole 4-row block glow instead of only the fuel row.
+# whole block glow instead of only the fuel row.
 _GAMMA = 0.55
 
-# Lode's divisor is a sum of four neighbours. 0.20 keeps ~80% of the heat per
-# row: on an 8-pixel grid that is enough for the tips to reach the top at full
-# heat, while a half-burnt fire stops around the third terminal row.
-_COOLING = 0.20
+# Lode's divisor is a sum of four neighbours. 0.22 keeps ~88% of the heat per
+# row: the taller 14-pixel grid needs a little more retention than the old
+# 8-pixel one, otherwise the tip goes out before it reaches the top.
+_COOLING = 0.22
 
 # Fuel grows quadratically with heat, so the first few seconds of warmup are
 # embers rather than an already-roaring fire.
 _FUEL_EXPONENT = 2.0
+
+# Bonfire silhouette: fraction of the full width at the tip, how quickly the
+# cone opens towards the fuel, and how far the flame leans side to side.
+_TAPER_TIP = 0.18
+_TAPER_POWER = 0.72
+_TAPER_SWAY = 1.2
+
+
+def _taper_width(t: float) -> float:
+    """Flame width at height ``t``, 0 at the tip and 1 at the fuel."""
+    return _TAPER_TIP + (1.0 - _TAPER_TIP) * t**_TAPER_POWER
+
+
+def _taper_mask(width: int, height: int) -> list[list[float]]:
+    """A soft cone with jittered edges and a slow sideways lean."""
+    jitter = [0.88 + 0.24 * random.random() for _ in range(width)]
+    phase = random.random() * 6.28
+    mask = []
+    for y in range(height):
+        t = y / (height - 1)
+        half = (width / 2) * max(_taper_width(t), 0.10)
+        centre = (width - 1) / 2 + _TAPER_SWAY * math.sin(t * 3.0 + phase) * (1 - t)
+        row = []
+        for x in range(width):
+            d = abs(x - centre) / max(half * jitter[x], 0.6)
+            row.append((1.0 - d * d) ** 1.4 if d < 1.0 else 0.0)
+        mask.append(row)
+    return mask
 
 
 def _color(value: int) -> int:
@@ -66,8 +100,8 @@ class Fire:
 
     def __init__(
         self,
-        width: int = 6,
-        height: int = 8,
+        width: int = 8,
+        height: int = 14,
         wind: float = 0.25,
         decay: int = 8,
         cooling: float = _COOLING,
@@ -80,6 +114,7 @@ class Fire:
         self.decay = decay
         self.cooling = cooling
         self.grid = [[0] * width for _ in range(height)]
+        self.mask = _taper_mask(width, height)
 
     def step(self, heat: float = 1.0) -> None:
         """Advance one frame. ``heat`` 0..1 controls fuel and flame height."""
@@ -117,6 +152,10 @@ class Fire:
                 row[x] = value if value > 0 else 0
 
     # -- rendering -----------------------------------------------------------
+    def lit(self, y: int, x: int) -> int:
+        """Heat at a pixel after the bonfire silhouette is applied."""
+        return int(self.grid[y][x] * self.mask[y][x])
+
     def rows(self, glyph: str = GLYPH) -> list[str]:
         """ANSI lines, two pixel rows per terminal row.
 
@@ -125,12 +164,10 @@ class Fire:
         """
         out = []
         for y in range(0, self.height, 2):
-            upper = self.grid[y]
-            lower = self.grid[y + 1] if y + 1 < self.height else upper
             cells = []
             for x in range(self.width):
-                up = _color(upper[x])
-                low = _color(lower[x])
+                up = _color(self.lit(y, x))
+                low = _color(self.lit(y + 1, x)) if y + 1 < self.height else up
                 if up == PALETTE[0] and low == PALETTE[0]:
                     cells.append(" ")
                     continue
@@ -144,38 +181,36 @@ class Fire:
         return out
 
     def mono_rows(self) -> list[str]:
-        """Four monochrome rows for ``NO_COLOR`` terminals and pipes."""
+        """Monochrome rows for ``NO_COLOR`` terminals and pipes."""
         out = []
         for y in range(0, self.height, 2):
-            upper = self.grid[y]
-            lower = self.grid[y + 1] if y + 1 < self.height else upper
-            line = "".join(
-                _SOLID[
-                    min(
-                        int(
-                            (max(upper[x], lower[x]) / 255) ** _GAMMA
-                            * (len(_SOLID) - 1)
-                        ),
-                        len(_SOLID) - 1,
-                    )
-                ]
-                for x in range(self.width)
-            )
-            out.append(line)
+            line = []
+            for x in range(self.width):
+                up = self.lit(y, x)
+                low = self.lit(y + 1, x) if y + 1 < self.height else up
+                value = max(up, low) / 255
+                index = int(value**_GAMMA * (len(_SOLID) - 1))
+                line.append(_SOLID[min(index, len(_SOLID) - 1)])
+            out.append("".join(line))
         return out
 
     def ascii(self) -> list[str]:
         """One character per pixel row, for tests and piped snapshots."""
         return [
             "".join(
-                _SOLID[min(v * len(_SOLID) // 256, len(_SOLID) - 1)] for v in row
+                _SOLID[min(self.lit(y, x) * len(_SOLID) // 256, len(_SOLID) - 1)]
+                for x in range(self.width)
             )
-            for row in self.grid
+            for y in range(self.height)
         ]
 
     def bright_rows(self) -> int:
         """How many rows carry visible fire; used by tests."""
-        return sum(1 for row in self.grid if max(row) > 8)
+        return sum(
+            1
+            for y in range(self.height)
+            if max(self.lit(y, x) for x in range(self.width)) > 8
+        )
 
 
 def demo(seconds: float = 10.0, glyph: str = GLYPH, snapshots: bool = False) -> None:
@@ -194,8 +229,8 @@ def demo(seconds: float = 10.0, glyph: str = GLYPH, snapshots: bool = False) -> 
         return
 
     # Reserve the block, then keep the cursor at its first line between
-    # frames: write four lines (each ending in a newline) and move back up.
-    rows = 4
+    # frames: write its rows (each ending in a newline) and move back up.
+    rows = len(fire.rows())
     sys.stdout.write("\n" * (rows - 1))
     sys.stdout.flush()
     try:

@@ -1,6 +1,6 @@
 """Friendly in-place progress for a slow local model.
 
-On a terminal the status is a small four-row block: the Doom fire on the left
+On a terminal the status is a small seven-row block: the bonfire on the left
 and the current stage on the right. The fire ignites while the model loads,
 burns full once it is warm, and acts as the spinner for later stages. When
 stderr is not a terminal (piping, CI, ``--json``) it degrades to one plain line
@@ -19,7 +19,8 @@ from .fire import Fire, supports_color
 _FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _TICK = 0.12
 _FIRE_TICK = 1 / 15
-_FIRE_ROWS = 4
+_FIRE_ROWS = 7
+_FIRE_COLS = 8
 _IGNITE_SECONDS = 10.0
 _IGNITE_CAP = 0.6
 _BURN_SECONDS = 1.8
@@ -111,19 +112,20 @@ def _render_block_locked() -> None:
         body = body + [""] * (rows - len(body))
 
     width = _width()
-    available = max(width - 8, 8)
+    available = max(width - _FIRE_COLS - 3, 8)
+    mid = rows // 2
     lines: list[str] = []
     for i in range(rows):
         text = ""
-        if i == 1:
+        if i == mid:
             text = _message
-        elif i == 2 and _stage_at and _fire_heat > 0.02:
+        elif i == mid + 1 and _stage_at and _fire_heat > 0.02:
             text = f"{time.perf_counter() - _stage_at:.1f}s"
         if text:
             if len(text) > available:
                 text = text[: available - 1] + "…"
             if colour:
-                if i == 1:
+                if i == mid:
                     text = f"\x1b[1m{text}\x1b[0m"
                 else:
                     text = f"\x1b[38;5;244m{text}\x1b[0m"
