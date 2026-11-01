@@ -133,7 +133,9 @@ def _render():
         left.append("\n")
         left.append(_answer)
 
-    grid = Table.grid(padding=(0, 2))
+    # expand=True makes the left column soak up the spare width so the fire
+    # sits flush against the right edge of the terminal.
+    grid = Table.grid(expand=True, padding=(0, 2), pad_edge=False)
     grid.add_column(ratio=1, overflow="fold")
     grid.add_column(width=_FIRE_COLS)
     grid.add_row(left, _fire_renderable())
