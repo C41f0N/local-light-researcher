@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import time
 
@@ -154,7 +155,13 @@ def _template_toggles_thinking(tokenizer: ov_genai.Tokenizer) -> bool:
 
 
 class LocalLLM:
-    """Thin wrapper around an OpenVINO GenAI int4 pipeline."""
+    """Thin wrapper around an OpenVINO GenAI int4 pipeline.
+
+    Handles both plain text exports (``openvino_model.xml``) and VLM exports
+    whose language model lives in ``openvino_language_model.xml`` next to
+    separate text-embedding and vision submodels. Qwen3.5 ships in that layout;
+    it is used text-only here, so the vision weights are loaded but never fed.
+    """
 
     def __init__(self, model_dir: str, device: str = "CPU") -> None:
         self.model_dir = model_dir
@@ -162,7 +169,13 @@ class LocalLLM:
         progress.ignite()
         progress.set_fire_allowed(True)
         progress.status("Waking up the model")
-        self.pipe = ov_genai.LLMPipeline(model_dir, device)
+        self._vlm = os.path.isfile(
+            os.path.join(str(model_dir), "openvino_language_model.xml")
+        )
+        if self._vlm:
+            self.pipe = ov_genai.VLMPipeline(model_dir, device)
+        else:
+            self.pipe = ov_genai.LLMPipeline(model_dir, device)
         self.tokenizer = self.pipe.get_tokenizer()
         self._shapes: set[int] = set()
         self._no_think = _template_toggles_thinking(self.tokenizer)
@@ -253,7 +266,14 @@ class LocalLLM:
             if not stream:
                 progress.status(f"{label}…")
         start = time.perf_counter()
-        result = self.pipe.generate(prompt, config, ticker)
+        if self._vlm:
+            # VLMPipeline takes its payload as keyword arguments; with no
+            # images/videos it runs the text-only path.
+            result = self.pipe.generate(
+                prompt, generation_config=config, streamer=ticker
+            )
+        else:
+            result = self.pipe.generate(prompt, config, ticker)
         elapsed = time.perf_counter() - start
 
         # Prefer the text we streamed; fall back to the result object.
