@@ -22,8 +22,8 @@ from .fire import Fire, supports_color
 _FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _TICK = 0.12
 _FIRE_TICK = 1 / 15
-_FIRE_ROWS = 4
-_FIRE_COLS = 10
+_FIRE_ROWS = 7
+_FIRE_COLS = 8
 _IGNITE_SECONDS = 10.0
 _IGNITE_CAP = 0.6
 _BURN_SECONDS = 1.8

@@ -170,14 +170,18 @@ actually running; search, reading and compression use a plain spinner. The
 view is hidden while the REPL waits at the prompt.
 
 ```
-The capital of France is Paris.       ░▄▄▄▄░
-It is the largest city in France.     ░▄▄▄▄░
-                                      ░▄▄▄▄░
+The capital of France is Paris.          ░░▄▄░░
+It is the largest city in France.       ░░▄▄▄░░
+                                         ░▄▄▄▄░
+                                        ░▄▄▄▄▄░
+                                        ░▄▄▄▄▄░
+                                       ░▄▄▄▄▄▄░
+                                       ░▄▄▄▄▄▄░
 ```
 
-The fire is ten columns wide and four terminal rows tall (two pixel rows per
-cell). Its base is a small hill of permanent fuel that starts black like coal
-and ignites as heat rises; heat diffuses upward so the flame builds instead of
+The fire is eight columns wide and seven terminal rows tall (two pixel rows
+per cell). Its base is a small hill of permanent fuel that starts black like
+coal and ignites as heat rises; heat diffuses upward so the flame builds instead of
 scrolling, dim pixels render as near-black smoke, and the hottest core is
 bright yellow. Each cell is a `▄` with the upper pixel as background and the
 lower as foreground. `NO_COLOR` falls back to a monochrome ramp, and the

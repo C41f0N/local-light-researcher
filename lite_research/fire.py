@@ -119,8 +119,8 @@ class Fire:
 
     def __init__(
         self,
-        width: int = 10,
-        height: int = 8,
+        width: int = 8,
+        height: int = 14,
         wind: float = 0.25,
         decay: int = 8,
         cooling: float = _COOLING,
